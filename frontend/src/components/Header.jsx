@@ -3,7 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import dayjs from "dayjs";
-import { Map, LayoutDashboard, Cctv, UserRound, Mail, Lock, SunMoon, Languages, LogOut, Check, UsersRound, ChevronRight, ToggleRight } from "lucide-react";
+import { Map, LayoutDashboard, Cctv, UserRound, Mail, Lock, SunMoon, Languages, LogOut, Check, UsersRound, ChevronRight, ToggleRight, Construction } from "lucide-react";
 import { LogoMark } from "./Logo";
 import PaletteRoute from "./PaletteRoute";
 import SectionsModal from "./SectionsModal";
@@ -72,6 +72,8 @@ export default function Header() {
     ["/", Map, t("nav.map"), "map"],
     ["/dashboard", LayoutDashboard, t("nav.dashboard"), "dashboard"],
     ["/cameras", Cctv, t("nav.cameras"), "cameras"],
+    // the track worker's only page; everybody else opens this section from the left bar of the map
+    ["/roadworks", Construction, t("nav.roadworks"), "roadworks"],
     ...(isAdmin(user) ? [["/users", UsersRound, t("users.title")]] : []),
   ].filter(([, , , page]) => !page || canSee(user, page));
 

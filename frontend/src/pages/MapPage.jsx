@@ -1,10 +1,10 @@
 import { AutoComplete, Button, Form, InputNumber, Modal, Select, Slider, Switch, App, Progress, Popconfirm } from "antd";
-import { GeoJSON, MapContainer, Marker, Polyline, TileLayer, Tooltip, Popup, useMapEvents } from "react-leaflet";
+import { GeoJSON, MapContainer, Marker, Polygon, Polyline, TileLayer, Tooltip, Popup, useMapEvents } from "react-leaflet";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Layers, SlidersHorizontal, Flag, Plus, Minus, Maximize, Crosshair, Search, TrainFront, Fuel, Route, MapPin, Landmark,
-  TriangleAlert, Zap, Cable, Ruler, Milestone, BarChart3, X, Pencil, MapPinPlus, Trash2, Move, ChevronUp, BookOpen, Undo2,
+  TriangleAlert, Zap, Cable, Ruler, Contrast, Milestone, BarChart3, X, Pencil, MapPinPlus, Trash2, Move, ChevronUp, BookOpen, Undo2, Construction,
 } from "lucide-react";
 import { get } from "../api";
 import api from "../api";
@@ -15,25 +15,47 @@ import uzb from "./map/uzb.json";
 import StationModal from "./station/StationModal";
 import { StationCameraConsole } from "../components/CameraConsole";
 import RailTrack from "../components/RailTrack";
+import SideBar from "../components/SideBar";
+import RoadworksLayer from "./roadworks/RoadworksLayer";
+import ClassesLayer from "./roadworks/ClassesLayer";
+import ClassesDial from "./roadworks/ClassesDial";
+import RoadworksPanel from "./roadworks/RoadworksPanel";
+import { useRoadworks } from "./roadworks/useRoadworks";
 import { useAuth } from "../store/auth";
 import { Input } from "antd";
 
 const UZ_BOUNDS = [[37.1, 55.9], [45.6, 73.2]];
-const DEFAULT_LAYERS = { trains: false, fuel: false, markers: true, borders: true, warnings: false, electric: false, optic: false, km: false, pickets: false };
+// a user limited to some MTUs: everything outside their territory is shaded (a world-sized ring with the territory cut out)
+const WORLD_RING = [[89, -360], [89, 360], [-89, 360], [-89, -360]];
+const SHADE_STYLE = { stroke: false, fillColor: "#0b1f33", fillOpacity: 0.42, fillRule: "evenodd" };
+const NO_AREAS = [];
+const padBounds = (b, k) => {
+  const dLat = (b[1][0] - b[0][0]) * k, dLng = (b[1][1] - b[0][1]) * k;
+  return [[b[0][0] - dLat, b[0][1] - dLng], [b[1][0] + dLat, b[1][1] + dLng]];
+};
+const DEFAULT_LAYERS = { trains: false, fuel: false, markers: true, borders: true, warnings: false, electric: false, optic: false, km: false, pickets: true };
 // editable object kind -> data key / list endpoint
 const KIND_DATA = { station: "stations", company: "companies", camera: "cameras", crossing: "crossings", warning: "warnings", marker: "markers" };
 const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 /* Turntable tools: inner ring (r1) = zoom, outer ring (r2) = the rest. Angles in degrees, 180 = left, 270 = up. */
-const TOOLS = (t, { selectedMtu, showMtuStats, searchOpen }) => [
+const TOOLS = (t, { selectedMtu, showMtuStats, searchOpen, limitedMtus, shade }) => {
   // outer ring first, so the inner buttons are painted above the outer tracks
-  { key: "search", Icon: Search, label: t("common.search"), ring: 2, angle: 270, active: searchOpen },
-  { key: "full", Icon: Maximize, label: t("common.fullscreen"), ring: 2, angle: 240 },
-  { key: "fit", Icon: Crosshair, label: t("map.fitAll"), ring: 2, angle: 210 },
-  { key: "stats", Icon: BarChart3, label: t("map.mtuStats.show"), ring: 2, angle: 180, active: !!(selectedMtu && showMtuStats) },
-  { key: "zoomIn", Icon: Plus, label: t("map.zoomIn"), ring: 1, angle: 255 },
-  { key: "zoomOut", Icon: Minus, label: t("map.zoomOut"), ring: 1, angle: 195 },
-];
+  const outer = [
+    { key: "search", Icon: Search, label: t("common.search"), active: searchOpen },
+    { key: "full", Icon: Maximize, label: t("common.fullscreen") },
+    { key: "fit", Icon: Crosshair, label: t("map.fitAll") },
+    // a user confined to some MTUs: the shade around the territory on / off (the border stays either way)
+    ...(limitedMtus ? [{ key: "shade", Icon: Contrast, label: t("map.shade"), active: shade }] : []),
+    { key: "stats", Icon: BarChart3, label: t("map.mtuStats.show"), active: !!(selectedMtu && showMtuStats) },
+  ];
+  return [
+    // spread evenly over the quarter from "up" (270) to "left" (180)
+    ...outer.map((x, i) => ({ ...x, ring: 2, angle: 270 - (90 * i) / (outer.length - 1) })),
+    { key: "zoomIn", Icon: Plus, label: t("map.zoomIn"), ring: 1, angle: 255 },
+    { key: "zoomOut", Icon: Minus, label: t("map.zoomOut"), ring: 1, angle: 195 },
+  ];
+};
 
 // constant layer styles: a new object on every render would restyle the whole layer every time
 const ELECTRIC_STYLE = { color: "#f59e0b", weight: 7, opacity: 0.35 };
@@ -53,7 +75,11 @@ function MapEvents({ onChange, onClick }) {
   return null;
 }
 
-export default function MapPage() {
+/**
+ * The map. `trackman`: the track worker's page (role "trackman"): the same map, with Yo'l xo'jaligi open for good
+ * in place of the left bar; the station card is not his, so a station or a camera opens nothing.
+ */
+export default function MapPage({ trackman = false }) {
   const { t } = useTranslation();
   const { message, modal } = App.useApp();
   const [map, setMap] = useState(null);
@@ -68,6 +94,9 @@ export default function MapPage() {
   const [divide, setDivide] = useState(false);
   const [showMtuStats, setShowMtuStats] = useState(true);
   const [hoverMtu, setHoverMtu] = useState(null); // MTU pointed at in the legend: the others fade on the map
+  const [shade, setShade] = useState(store.get("rv_mtu_shade", true)); // shade everything outside the user's MTUs
+  useEffect(() => { store.set("rv_mtu_shade", shade); }, [shade]);
+  const [territory, setTerritory] = useState(null); // {limited, areas: [{mtuId, color, polygons}], bounds}: exact MTU borders
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchOpts, setSearchOpts] = useState([]);
   const [searchText, setSearchText] = useState("");
@@ -88,6 +117,11 @@ export default function MapPage() {
   const [kmNew, setKmNew] = useState(null); // {lat, lng, text?}: the point that is being given its km
   const [kmDel, setKmDel] = useState(null); // the mark that is being deleted
   const [showCustom, setShowCustom] = useState(store.get("rv_custom_markers", true));
+  // the left bar's parts of the project; the open one takes the bar's place (null = the bar itself)
+  const [section, setSection] = useState(trackman ? "roadworks" : null);
+  const rw = useRoadworks(); // Yo'l xo'jaligi: works on the track
+  const openSection = (k) => { setSection(k); setPanel(null); };
+  const closeSection = () => { rw.closeForm(); rw.select(null); setSection(null); };
   // sliding indicator under the open dock section (same idea as the header)
   const dockRef = useRef(null);
   const [dockOpen, setDockOpen] = useState(false); // hidden at the bottom until the arrow is pressed
@@ -145,7 +179,30 @@ export default function MapPage() {
     } catch { message.error(t("common.error")); }
   };
   const kmText = (k) => `${Math.floor(k.km + 1e-6)}+${String(Math.round(((k.km + 1e-6) % 1) * 1000)).padStart(3, "0")}`;
+  // an AISUP mark (app.aisup_km) is put where it is dropped: a km post takes the pickets up to the posts next to it
+  // along, nothing else changes, and one click undoes it - so there is no question to answer first
+  const moveAisupKm = async (k, ll, revert) => {
+    const px = map ? map.latLngToContainerPoint(ll).distanceTo(map.latLngToContainerPoint([k.lat, k.lng])) : 99;
+    if (px < 6) { revert?.(); return; } // a click with a shaking hand, not a move
+    const name = k.label?.startsWith("PK") ? `${t("map.km.post")} ${kmText(k)}` : `${t("map.km.post")} ${k.label}`;
+    try {
+      const { data: r } = await api.post("/api/map/km-posts", { km: k.km, lat: ll.lat, lng: ll.lng, id: k.id });
+      const undo = async () => {
+        message.destroy("km-move");
+        try { await api.post("/api/map/km-posts/reset", { km: k.km, lat: ll.lat, lng: ll.lng, id: k.id }); kmDone(t("map.km.undone")); } catch (e) { kmFail(e); }
+      };
+      message.success({
+        key: "km-move", duration: 6,
+        content: <span>{name}: {r.pickets ? t("map.km.aisupMoved", { n: r.pickets }) : t("map.edit.moved")} <a onClick={undo} style={{ marginLeft: 8 }}>{t("map.km.aisupUndo")}</a></span>,
+      });
+      setKmTick((x) => x + 1);
+    } catch (e) {
+      revert?.();
+      message.error(e.response?.data?.detail === "wrong_side" ? t("map.km.aisupSide") : t("common.error"));
+    }
+  };
   const moveKm = async (k, ll, revert) => {
+    if (k.source === "aisup") return moveAisupKm(k, ll, revert);
     // a slip of the mouse must not re-count the km around: ask first
     const sure = await new Promise((ok) => modal.confirm({
       title: `${t("map.km.post")} ${kmText(k)}: ${t("map.km.moveConfirm")}`, content: t("map.km.moveText"),
@@ -153,7 +210,7 @@ export default function MapPage() {
     }));
     if (!sure) { revert?.(); return; }
     try {
-      await api.post("/api/map/km-posts", { km: k.km, lat: ll.lat, lng: ll.lng });
+      await api.post("/api/map/km-posts", { km: k.km, lat: ll.lat, lng: ll.lng, id: k.id });
       message.success(`${t("map.km.post")} ${kmText(k)}: ${t("map.edit.moved")}`);
       setKmTick((x) => x + 1);
     } catch (e) { revert?.(); message.error(e.response?.data?.detail === "too_far_from_track" ? t("map.tooFar") : t("common.error")); }
@@ -188,7 +245,7 @@ export default function MapPage() {
   const kmFail = (e) => message.error({ too_far_from_track: t("map.tooFar"), km: t("map.km.setFormat"), nothing: t("map.km.delNothing") }[e.response?.data?.detail] || t("common.error"));
   const saveKmNew = async ({ text }) => {
     try {
-      const { data: r } = await api.post("/api/map/km-posts/set", { text, lat: kmNew.lat, lng: kmNew.lng });
+      const { data: r } = await api.post("/api/map/km-posts/set", { text, lat: kmNew.lat, lng: kmNew.lng, id: kmNew.id });
       setKmNew(null);
       kmDone(`${t("map.km.post")} ${r.text}: ${r.counted ? t("map.km.setOk") : t("map.km.setNeedSecond")}`);
     } catch (e) { kmFail(e); }
@@ -199,16 +256,16 @@ export default function MapPage() {
       return;
     }
     try {
-      const { data: r } = await api.post("/api/map/km-posts/delete", { line: kmDel.line, km: kmDel.km, kmTo: kmTo ?? kmDel.km, lat: kmDel.lat, lng: kmDel.lng });
+      const { data: r } = await api.post("/api/map/km-posts/delete", { line: kmDel.line, id: kmDel.id, km: kmDel.km, kmTo: kmTo ?? kmDel.km, lat: kmDel.lat, lng: kmDel.lng });
       setKmDel(null);
       kmDone(t("map.km.delOk", { n: r.deleted }));
     } catch (e) { kmFail(e); }
   };
   const undoKm = async (j) => {
     try {
-      if (j.type === "deleted") await api.post("/api/map/km-posts/restore", { g: j.g });
-      else if (j.type === "hidden") await api.put("/api/map/km-posts/visibility", { km: j.km, lat: j.lat, lng: j.lng, hidden: false });
-      else await api.post("/api/map/km-posts/reset", { km: j.km, lat: j.lat, lng: j.lng });
+      if (j.type === "deleted") await api.post("/api/map/km-posts/restore", { g: j.g, aisup: !!j.aisup });
+      else if (j.type === "hidden") await api.put("/api/map/km-posts/visibility", { km: j.km, lat: j.lat, lng: j.lng, id: j.id, hidden: false });
+      else await api.post("/api/map/km-posts/reset", { km: j.km, lat: j.lat, lng: j.lng, id: j.id });
       kmDone(t("map.km.undone"));
     } catch (e) { kmFail(e); }
   };
@@ -217,7 +274,7 @@ export default function MapPage() {
   };
   const kmCall = async (path, body, method = "post") => {
     try {
-      await api[method](`/api/map/km-posts${path}`, { km: kmEdit.km, lat: kmEdit.lat, lng: kmEdit.lng, ...body });
+      await api[method](`/api/map/km-posts${path}`, { km: kmEdit.km, lat: kmEdit.lat, lng: kmEdit.lng, id: kmEdit.id, ...body });
       message.success(t("map.edit.saved"));
       setKmEdit(null);
       setKmTick((x) => x + 1);
@@ -262,16 +319,17 @@ export default function MapPage() {
   }, [layers.trains]);
 
   // km marks / pickets depend on zoom
-  const showKm = layers.km || kmCfg.all;
+  const picking = section === "roadworks" && rw.writing; // a protocol's stretch is picked by the km posts: they are shown while it is written
+  const showKm = layers.km || kmCfg.all || picking;
   useEffect(() => {
     if (!showKm || !view.bbox) { patch({ km: [] }); return; }
     // pickets (100 m) from zoom 15, every km from 12, every 2nd km at 11 (a km is narrower than a label there), every 10 km below
-    const params = view.zoom >= 15 && layers.pickets ? { pickets: true, bbox: view.bbox }
+    const params = view.zoom >= 15 && (layers.pickets || picking) ? { pickets: true, bbox: view.bbox }
       : view.zoom >= 11 ? { bbox: view.bbox, every: view.zoom >= 12 ? 1 : 2 } : {};
     let stale = false; // answers can arrive out of order while the map is being moved
     get("/api/map/km-marks", params).then((km) => { if (!stale) patch({ km: km.map((k) => ({ ...k, pos: [k.lat, k.lng] })) }); });
     return () => { stale = true; };
-  }, [showKm, layers.pickets, !!view.bbox, view.zoom >= 11 ? view.bbox : "overview", kmTick]); // eslint-disable-line
+  }, [showKm, layers.pickets || picking, !!view.bbox, view.zoom >= 11 ? view.bbox : "overview", kmTick]); // eslint-disable-line
 
   const onView = useCallback((m) => {
     const b = m.getBounds();
@@ -286,7 +344,7 @@ export default function MapPage() {
     const items = [];
     const has = (k) => objects.includes("all") || objects.includes(k);
     if (has("stations")) data.stations.filter(inMtu).forEach((s) => items.push({
-      lat: s.lat, lng: s.lng, onClick: () => setStationId(s.id), edit: { kind: "station", id: s.id, name: s.name, esr: s.code, active: s.isActive },
+      lat: s.lat, lng: s.lng, onClick: trackman ? undefined : () => setStationId(s.id), edit: { kind: "station", id: s.id, name: s.name, esr: s.code, active: s.isActive },
       type: s.isHub ? "hub" : !s.isActive ? "inactive" : s.kind === "halt" ? "halt" : s.kind === "yard" ? "yard" : "station",
       icon: s.isHub ? ICONS.hub : !s.isActive ? ICONS.stationOff : s.kind === "halt" ? ICONS.halt : s.kind === "yard" ? ICONS.yard : ICONS.station,
       label: esc(s.name), tooltip: `<b>${esc(s.name)}</b><br/>ESR ${esc(s.code)}`,
@@ -296,7 +354,7 @@ export default function MapPage() {
     const compEdit = (c) => ({ kind: "company", id: c.id, name: c.name });
     if (has("companies")) data.companies.filter((c) => (c.kind === "fuel" || c.kind === "industrial") && compOk(c)).forEach((c) => items.push({ lat: c.lat, lng: c.lng, type: c.kind === "fuel" ? "fuel" : "company", icon: c.kind === "fuel" ? ICONS.fuel : ICONS.company, popup: compPopup(c), tooltip: esc(c.name), edit: compEdit(c) }));
     if (has("other")) data.companies.filter((c) => (c.kind === "depot" || c.kind === "other") && compOk(c)).forEach((c) => items.push({ lat: c.lat, lng: c.lng, type: "depot", icon: c.kind === "depot" ? ICONS.depot : ICONS.other, popup: compPopup(c), tooltip: esc(c.name), edit: compEdit(c) }));
-    if (has("cameras")) data.cameras.filter((c) => !mtuId || stationById[c.stationId]?.mtuId === mtuId).forEach((c) => items.push({ lat: c.lat, lng: c.lng, type: "camera", icon: c.online ? ICONS.camera : ICONS.cameraOff, tooltip: esc(c.name), onClick: () => setCamera(c), edit: c.argusId ? undefined : { kind: "camera", id: c.id, name: c.name } }));
+    if (has("cameras")) data.cameras.filter((c) => !mtuId || stationById[c.stationId]?.mtuId === mtuId).forEach((c) => items.push({ lat: c.lat, lng: c.lng, type: "camera", icon: c.online ? ICONS.camera : ICONS.cameraOff, tooltip: esc(c.name), onClick: trackman ? undefined : () => setCamera(c), edit: c.argusId ? undefined : { kind: "camera", id: c.id, name: c.name } }));
     if (has("crossings")) data.crossings.forEach((c) => items.push({
       lat: c.lat, lng: c.lng, type: c.isProtected ? "crossingOk" : "crossingNo", icon: c.isProtected ? ICONS.crossingOk : ICONS.crossingNo, edit: { kind: "crossing", id: c.id, name: c.name },
       popup: `<b>${esc(c.name)}</b><div style="font-size:12px;margin-top:4px">${c.km} km · ${c.isProtected ? t("map.protected") : t("map.unprotected")}</div>`,
@@ -313,26 +371,69 @@ export default function MapPage() {
   const fuelItems = useMemo(() => (layers.fuel ? data.companies.filter((c) => c.kind === "fuel") : []), [layers.fuel, data.companies]);
   const selectedMtu = data.mtus.find((m) => m.id === mtuId);
 
+  // A user limited to some MTUs lives inside their territory: the map opens on it, cannot be dragged far from it,
+  // and "show everything" means "show my MTUs".
+  const limitedMtus = Array.isArray(user?.mtus);
+  const homeBounds = (limitedMtus && territory?.bounds) || UZ_BOUNDS;
+  // the exact borders (the regions) of the MTUs this user may see; for an admin, of all MTUs
+  useEffect(() => {
+    let dead = false, timer;
+    const load = (n) => get("/api/map/territory")
+      .then((r) => { if (!dead) setTerritory(r); })
+      .catch(() => {
+        if (dead) return;
+        if (n === 0 && limitedMtus) message.error(t("common.error"));
+        timer = setTimeout(() => load(n + 1), Math.min(30000, 2000 * 2 ** n));
+      });
+    load(0);
+    return () => { dead = true; clearTimeout(timer); };
+  }, [limitedMtus]); // eslint-disable-line
+  useEffect(() => {
+    if (!map || !limitedMtus || !territory?.bounds) return;
+    map.fitBounds(territory.bounds, { padding: [30, 30], animate: false });
+    map.setMaxBounds(padBounds(territory.bounds, 0.6));
+    map.setMinZoom(Math.max(5, map.getBoundsZoom(territory.bounds) - 1));
+  }, [map, limitedMtus, territory]);
+  // with a single MTU there is nothing to choose: it is the chosen one
+  useEffect(() => {
+    if (limitedMtus && data.mtus.length === 1) setMtuId(data.mtus[0].id);
+  }, [limitedMtus, data.mtus]);
+  const areas = territory?.areas || NO_AREAS;
+  // closed by default: until the borders arrive (or if the user has no MTU at all) everything is shaded;
+  // then the user's territory is cut out of the shade (every ring of it: even-odd keeps the enclaves shaded)
+  const shadeRings = useMemo(() => (shade && limitedMtus && territory?.limited !== false ? [WORLD_RING, ...areas.flatMap((x) => x.polygons.flat())] : null),
+    [shade, limitedMtus, territory, areas]);
+
   const selectMtu = (id) => {
     setMtuId(id);
     const m = data.mtus.find((x) => x.id === id);
-    if (m && map) map.flyToBounds([[m.bbox[0], m.bbox[1]], [m.bbox[2], m.bbox[3]]], { padding: [60, 60], duration: 0.8 });
-    if (!id && map) map.flyToBounds(UZ_BOUNDS, { duration: 0.8 });
+    // an MTU without stations has no box to fly to
+    if (m && map && m.bbox.every((x) => x != null)) map.flyToBounds([[m.bbox[0], m.bbox[1]], [m.bbox[2], m.bbox[3]]], { padding: [60, 60], duration: 0.8 });
+    if (!id && map) map.flyToBounds(homeBounds, { duration: 0.8 });
   };
 
-  // Division by MTU: every MTU's tracks get a soft glow of its colour (its territory), a contrast casing and the
-  // colour itself; the MTU chosen or pointed at in the legend stays bright, the others fade.
+  // Division by MTU: every MTU's territory is drawn by its exact border and tinted with its colour, its tracks get a
+  // contrast casing and the colour itself; the MTU chosen or pointed at in the legend stays bright, the others fade.
   const darkMap = basemap === "dark" || basemap === "satellite";
   const focusMtu = hoverMtu ?? mtuId ?? null;
   const mtuStyles = useMemo(() => {
     const col = (f) => f.properties.color || (darkMap ? "#5eead4" : "#0b3b4a");
     const off = (f) => focusMtu != null && f.properties.mtuId !== focusMtu;
     return {
-      glow: (f) => ({ color: col(f), weight: 18, opacity: off(f) ? 0 : focusMtu != null ? 0.26 : 0.17, lineCap: "round", lineJoin: "round" }),
       casing: (f) => ({ color: darkMap ? "#0b1f33" : "#ffffff", weight: 6.5, opacity: off(f) ? 0.25 : 0.95, lineCap: "round", lineJoin: "round" }),
       line: (f) => ({ color: col(f), weight: off(f) ? 2.4 : 3.6, opacity: off(f) ? 0.3 : 1, lineCap: "round", lineJoin: "round" }),
     };
   }, [darkMap, focusMtu]);
+  // Which borders are drawn: all of them when dividing by MTU and for a user confined to some MTUs,
+  // otherwise only the MTU that is chosen.
+  const shownAreas = useMemo(() => (divide || limitedMtus ? areas : areas.filter((x) => x.mtuId === mtuId)), [areas, divide, limitedMtus, mtuId]);
+  const areaStyles = useMemo(() => Object.fromEntries(areas.map((x) => {
+    const off = divide && focusMtu != null && focusMtu !== x.mtuId;
+    return [x.mtuId, {
+      color: x.color, weight: divide ? 2.2 : 3, opacity: off ? 0.35 : 1, lineJoin: "round", fillColor: x.color,
+      fillOpacity: divide ? (off ? 0.03 : focusMtu === x.mtuId ? 0.2 : 0.11) : limitedMtus ? 0 : 0.05,
+    }];
+  })), [areas, divide, focusMtu, limitedMtus]);
   const mtuById = useMemo(() => Object.fromEntries(data.mtus.map((m) => [m.id, m])), [data.mtus]);
   // points where the tracks pass from one MTU to another
   const mtuJoints = useMemo(() => {
@@ -355,12 +456,17 @@ export default function MapPage() {
   const maxMtuLen = Math.max(1, ...data.mtus.map((m) => m.railwayLength || 0));
 
   const addWork = async (v) => {
-    await api.post("/api/map/works", v);
-    message.success(t("map.workAdded"));
-    patch({ works: await get("/api/map/works") });
+    try {
+      await api.post("/api/map/works", v);
+      message.success(t("map.workAdded"));
+      patch({ works: await get("/api/map/works") });
+    } catch (e) { message.error(e.response?.data?.detail === "mtu_forbidden" ? t("map.workOutside") : t("common.error")); }
   };
 
   const toggleObj = (k) => setObjects((o) => (k === "all" ? (o.includes("all") ? ["stations"] : ["all"]) : o.includes(k) ? o.filter((x) => x !== k && x !== "all") : [...o.filter((x) => x !== "all"), k]));
+  // the "country border" layer does not exist for a user confined to some MTUs
+  // pickets are not a row of their own: they come with the km marks and have a small switch in the km row
+  const layerKeys = Object.keys(DEFAULT_LAYERS).filter((k) => k !== "pickets" && (k !== "borders" || !limitedMtus));
   const L_ICONS = { trains: TrainFront, fuel: Fuel, markers: MapPin, borders: Landmark, warnings: TriangleAlert, electric: Zap, optic: Cable, km: Ruler, pickets: Milestone };
   const bm = BASEMAPS[basemap];
 
@@ -372,10 +478,16 @@ export default function MapPage() {
           : canEdit && editMode && kmTool === "set" && setKmNew({ lat: ll.lat, lng: ll.lng }))} />
         <TileLayer key={basemap} url={bm.url} attribution={bm.attr} maxNativeZoom={bm.maxNative || 19} maxZoom={18} />
         {bm.labels && <TileLayer key={`${basemap}-labels`} url={bm.labels} maxNativeZoom={bm.maxNative || 19} maxZoom={18} />}
-        {layers.borders && <GeoJSON key={`b-${basemap}`} data={uzb} interactive={false} smoothFactor={1.5}
+        {/* the country's border; a user confined to some MTUs sees only the border of those MTUs */}
+        {layers.borders && !limitedMtus && <GeoJSON key={`b-${basemap}`} data={uzb} interactive={false} smoothFactor={1.5}
           style={borderStyle} />}
+        {/* outside the territory of a user confined to some MTUs everything is shaded */}
+        {shadeRings && <Polygon positions={shadeRings} pathOptions={SHADE_STYLE} interactive={false} />}
+        {/* MTU territories by their exact borders ([outer ring, holes...] per polygon) */}
+        {shownAreas.map((x) => x.polygons.map((poly, i) => (
+          <Polygon key={`ar${x.mtuId}-${i}`} positions={poly} pathOptions={areaStyles[x.mtuId]} interactive={false} />
+        )))}
         {/* the basemap already draws the tracks; our own line overlay is shown only when colouring by MTU */}
-        {mtuLines && <GeoJSON key="lg" data={mtuLines} style={mtuStyles.glow} interactive={false} />}
         {mtuLines && <GeoJSON key="lc" data={mtuLines} style={mtuStyles.casing} interactive={false} />}
         {mtuLines && <GeoJSON key={`l-${data.mtus.length}`} data={mtuLines} style={mtuStyles.line} attribution="Rail data © OpenStreetMap contributors"
           onEachFeature={(f, l) => l.bindTooltip(`${f.properties.title}${mtuById[f.properties.mtuId] ? ` · ${mtuById[f.properties.mtuId].short} MTU` : ""}`, { sticky: true })} />}
@@ -396,6 +508,8 @@ export default function MapPage() {
             <Tooltip sticky>{w.repairType}: {w.kmStart}–{w.kmEnd} km</Tooltip>
           </Polyline>
         ))}
+        <ClassesLayer rw={rw} />
+        {section === "roadworks" && <RoadworksLayer rw={rw} />}
         <ClusterLayer items={markerItems} showLabels={view.zoom >= 12} editable={canEdit && editMode} onEdit={(it) => setEditing({ ...it.edit, lat: it.lat, lng: it.lng })} onMove={moveObject} />
         {fuelItems.map((c) => <Marker key={`f${c.id}`} position={[c.lat, c.lng]} icon={ICONS.fuel}><Popup><b>{c.name}</b><br />{c.leader}<br />{c.phone}</Popup></Marker>)}
         {layers.warnings && data.warnings.map((w) => {
@@ -411,18 +525,19 @@ export default function MapPage() {
           </Marker>
         ))}
         {showKm && view.zoom >= 8 && data.km.map((k, i) => {
-          const icon = kmIcon(k.label ?? k.km, { off: k.hidden, manual: k.manual });
+          // a mark placed by hand is green only while the map is being edited: it shows the admin what was changed
+          const icon = kmIcon(k.label ?? k.km, { off: k.hidden, manual: k.manual && canEdit && editMode });
           // marks tied to the MTU scheme (they carry `hidden`) can be corrected by admins
           if (!(canEdit && editMode && "hidden" in k)) return <Marker key={`k${i}`} position={k.pos} icon={icon} interactive={false} />;
-          const id = `k${i}-${k.km}-${k.lat}`;
+          const id = k.id ? `a${k.id}` : `k${i}-${k.km}-${k.lat}`;
           // the km editor's tools: "set" gives the clicked place its km, "delete" removes the mark; otherwise marks are moved
           const moving = kmTool !== "set" && kmTool !== "delete";
-          const handles = moving && view.zoom >= 13 && !k.hidden && Number.isInteger(k.km) && !String(k.label ?? "").startsWith("PK");
+          const handles = moving && k.source !== "aisup" && view.zoom >= 13 && !k.hidden && Number.isInteger(k.km) && !String(k.label ?? "").startsWith("PK");
           return (
             <Fragment key={id}>
               <Marker position={k.pos} icon={icon} draggable={moving}
                 eventHandlers={{
-                  click: () => (kmTool === "delete" ? setKmDel(k) : kmTool === "set" ? setKmNew({ lat: k.lat, lng: k.lng, text: kmText(k) }) : setKmEdit(k)),
+                  click: () => (kmTool === "delete" ? setKmDel(k) : kmTool === "set" ? setKmNew({ lat: k.lat, lng: k.lng, text: kmText(k), id: k.id }) : setKmEdit(k)),
                   dragend: (e) => moveKm(k, e.target.getLatLng(), () => e.target.setLatLng([k.lat, k.lng])),
                 }} />
               {handles && [1, -1].filter((step) => k.km + step >= 0).map((step) => (
@@ -434,6 +549,15 @@ export default function MapPage() {
           );
         })}
       </MapContainer>
+
+      {/* the left bar; the part picked in it opens in its place */}
+      {!section && (
+        <SideBar onPick={openSection} items={[
+          { key: "roadworks", Icon: Construction, label: t("roadworks.title"), hint: t("roadworks.barHint"), count: rw.activeCount, live: rw.activeCount > 0 },
+        ]} />
+      )}
+      {section === "roadworks" && <RoadworksPanel rw={rw} zoom={view.zoom} bbox={view.bbox} onClose={trackman ? undefined : closeSection} />}
+      <ClassesDial rw={rw} />
 
       {/* division by MTU: legend, also the way to pick an MTU */}
       {divide && data.mtus.length > 0 && (
@@ -457,7 +581,7 @@ export default function MapPage() {
       )}
 
       {/* MTU stats card */}
-      {selectedMtu && showMtuStats && (
+      {selectedMtu && showMtuStats && !section && (
         <div className="rv-mtu-card rv-card" style={{ boxShadow: "var(--rv-shadow)" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <b style={{ color: selectedMtu.color }}>{selectedMtu.short} MTU</b>
@@ -479,21 +603,22 @@ export default function MapPage() {
         <div className="rv-search">
           <AutoComplete autoFocus style={{ width: "100%" }} size="large" placeholder={t("map.searchPh")} options={searchOpts} value={searchText} onChange={setSearchText}
             onSearch={(q) => (q.length > 1 ? get("/api/map/search", { q }).then((r) => setSearchOpts(r.map((x) => ({ value: `${x.type}:${x.id}`, label: <span>{x.name} <span className="rv-muted">{x.code || ""}</span></span>, item: x })))) : setSearchOpts([]))}
-            onSelect={(_, o) => { setSearchText(o.item.name); map?.flyTo([o.item.lat, o.item.lng], 13, { duration: 0.8 }); if (o.item.type === "station") setStationId(o.item.id); }} />
+            onSelect={(_, o) => { setSearchText(o.item.name); map?.flyTo([o.item.lat, o.item.lng], 13, { duration: 0.8 }); if (o.item.type === "station" && !trackman) setStationId(o.item.id); }} />
         </div>
       )}
 
       {/* map tools as a depot turntable: a hub in the corner, tools fan out along tracks (click the hub to fold) */}
       <div className={`rv-turntable ${toolsOpen ? "open" : ""}`}>
-        {TOOLS(t, { map, view, selectedMtu, showMtuStats, searchOpen }).map((tool, i) => (
+        {TOOLS(t, { map, view, selectedMtu, showMtuStats, searchOpen, limitedMtus, shade }).map((tool, i) => (
           <span key={tool.key} className="spoke" style={{ "--a": `${tool.angle}deg`, "--r": `${tool.ring === 1 ? "var(--r1)" : "var(--r2)"}`, "--i": i }}>
             <button type="button" className={tool.active ? "active" : ""} title={tool.label} aria-label={tool.label} tabIndex={toolsOpen ? 0 : -1}
               onClick={() => ({
                 zoomIn: () => map?.zoomIn(), zoomOut: () => map?.zoomOut(),
                 stats: () => { setShowMtuStats((x) => !x); if (!mtuId) { setDockOpen(true); setPanel("settings"); } },
-                fit: () => map?.flyToBounds(UZ_BOUNDS, { duration: 0.8 }),
+                fit: () => map?.flyToBounds(homeBounds, { duration: 0.8 }),
                 full: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()),
                 search: () => setSearchOpen((x) => !x),
+                shade: () => setShade((x) => !x),
               })[tool.key]()}>
               <tool.Icon size={18} />
             </button>
@@ -539,24 +664,50 @@ export default function MapPage() {
       )}
       {panel === "settings" && (
         <div className="rv-popover">
-          <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>{t("map.selectMtu")}</div>
-          <Select allowClear style={{ width: "100%" }} placeholder={t("common.select")} value={mtuId} onChange={selectMtu}
-            options={data.mtus.map((m) => ({ value: m.id, label: <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 3, background: m.color, marginRight: 8 }} />{m.name}</span> }))} />
-          <div className="rv-layer-row" style={{ marginTop: 6 }}>
-            <div className="ic"><Route size={20} /></div>
-            <div style={{ flex: 1 }}><div className="t">{t("map.mtuStats.divide")}</div><div className="d">{t("map.mtuStats.divideLines")}</div></div>
-            <Switch size="small" checked={divide} onChange={setDivide} />
-          </div>
+          {/* with one MTU there is nothing to choose and nothing to divide */}
+          {data.mtus.length > 1 ? (
+            <>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>{t("map.selectMtu")}</div>
+              <Select allowClear style={{ width: "100%" }} placeholder={t("common.select")} value={mtuId} onChange={selectMtu}
+                options={data.mtus.map((m) => ({ value: m.id, label: <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 3, background: m.color, marginRight: 8 }} />{m.name}</span> }))} />
+              <div className="rv-layer-row" style={{ marginTop: 6 }}>
+                <div className="ic"><Route size={20} /></div>
+                <div style={{ flex: 1 }}><div className="t">{t("map.mtuStats.divide")}</div><div className="d">{t("map.mtuStats.divideLines")}</div></div>
+                <Switch size="small" checked={divide} onChange={setDivide} />
+              </div>
+            </>
+          ) : data.mtus.length === 1 && (
+            <div className="rv-layer-row" style={{ cursor: "default" }}>
+              <div className="ic" style={{ background: `color-mix(in srgb, ${data.mtus[0].color} 16%, transparent)`, color: data.mtus[0].color }}><Landmark size={20} /></div>
+              <div style={{ flex: 1 }}><div className="t">{data.mtus[0].short} MTU</div><div className="d">{t("map.myMtu")}</div></div>
+            </div>
+          )}
+          {limitedMtus && (
+            <div className="rv-layer-row">
+              <div className="ic"><Contrast size={20} /></div>
+              <div style={{ flex: 1 }}><div className="t">{t("map.shade")}</div><div className="d">{t("map.shadeHint")}</div></div>
+              <Switch size="small" checked={shade} onChange={setShade} />
+            </div>
+          )}
           <div style={{ padding: "4px 10px" }}><span className="rv-muted" style={{ fontSize: 12 }}>{t("map.brightness")}</span><Slider min={50} max={130} value={brightness} onChange={setBrightness} /></div>
           <div style={{ borderTop: "1px solid var(--rv-border)", margin: "6px 0" }} />
-          {Object.keys(DEFAULT_LAYERS).map((k) => {
+          {layerKeys.map((k) => {
             const Icon = L_ICONS[k];
             const [title, desc] = t(`map.layer.${k}`);
             return (
               <div key={k} className="rv-layer-row">
                 <div className="ic"><Icon size={20} /></div>
-                <div style={{ flex: 1 }}><div className="t">{title}</div><div className="d">{desc}</div></div>
-                <Switch size="small" checked={layers[k]} onChange={(v) => setLayers((l) => ({ ...l, [k]: v }))} />
+                <div style={{ flex: 1 }}>
+                  <div className="t">{title}</div><div className="d">{desc}</div>
+                  {k === "km" && layers.km && (
+                    <label className="rv-layer-sub">
+                      <Switch size="small" checked={layers.pickets} onChange={(v) => setLayers((l) => ({ ...l, pickets: v }))} />
+                      <span>{t("map.layer.pk")}</span>
+                    </label>
+                  )}
+                </div>
+                {/* switching the km marks on brings their pickets along */}
+                <Switch size="small" checked={layers[k]} onChange={(v) => setLayers((l) => ({ ...l, [k]: v, ...(k === "km" && v ? { pickets: true } : {}) }))} />
               </div>
             );
           })}
@@ -576,8 +727,8 @@ export default function MapPage() {
           {[["selected", t("map.showSelected")], ["sections", t("map.showSections")], ["all", t("map.showAllKm")]].map(([k, l]) => (
             <div key={k} className="rv-layer-row" style={{ justifyContent: "space-between" }}><b style={{ fontSize: 13 }}>{l}</b><Switch size="small" checked={kmCfg[k]} onChange={(v) => setKmCfg((c) => ({ ...c, [k]: v }))} /></div>
           ))}
-          <div style={{ borderTop: "1px solid var(--rv-border)", margin: "8px 0 12px" }} />
-          <Form layout="vertical" size="middle" onFinish={addWork} initialValues={{ picketStart: 1, picketEnd: 10 }} requiredMark={false}>
+          {!trackman && <div style={{ borderTop: "1px solid var(--rv-border)", margin: "8px 0 12px" }} />}
+          {!trackman && <Form layout="vertical" size="middle" onFinish={addWork} initialValues={{ picketStart: 1, picketEnd: 10 }} requiredMark={false}>
             <Form.Item name="line" label={t("map.selectLine")} rules={[{ required: true }]}>
               <Select showSearch optionFilterProp="label" options={lineList.map((l) => ({ value: l.id, label: l.kmFrom != null ? `${l.title} · km ${l.kmFrom}–${l.kmTo}` : `${l.title} · ${l.lengthKm} km` }))} />
             </Form.Item>
@@ -589,7 +740,7 @@ export default function MapPage() {
             </div>
             <Form.Item name="repairType" label={t("map.repairType")} rules={[{ required: true }]}><Select options={repairTypes.map((r) => ({ value: r, label: r }))} /></Form.Item>
             <Button type="primary" htmlType="submit" block>{t("map.addWork")}</Button>
-          </Form>
+          </Form>}
         </div>
       )}
       {panel === "edit" && canEdit && (
@@ -631,7 +782,7 @@ export default function MapPage() {
           style={dockInd ? { transform: `translateX(${dockInd.left}px)`, width: dockInd.width } : undefined} />
         {[
           ["objects", Layers, t("map.objects"), objects.includes("all") ? 5 : objects.length],
-          ["settings", SlidersHorizontal, t("map.settings"), Object.keys(DEFAULT_LAYERS).filter((k) => layers[k]).length],
+          ["settings", SlidersHorizontal, t("map.settings"), layerKeys.filter((k) => layers[k]).length],
           ["km", Flag, t("map.kmMarks"), Object.values(kmCfg).filter(Boolean).length],
           ["legend", BookOpen, t("map.legend.short"), 0],
         ].map(([k, Icon, l, n]) => (
@@ -727,18 +878,18 @@ export default function MapPage() {
         title={kmEdit && `${t("map.km.post")} ${kmText(kmEdit)}${kmEdit.label?.startsWith("PK") ? ` · ${kmEdit.label}` : ""}`}>
         {kmEdit && (
           <div style={{ display: "grid", gap: 14 }}>
-            <p className="rv-muted" style={{ margin: 0 }}>{kmEdit.manual ? t("map.km.manualText") : t("map.km.calcText")}</p>
+            <p className="rv-muted" style={{ margin: 0 }}>{kmEdit.source === "aisup" ? t(kmEdit.manual ? "map.km.aisupManualText" : "map.km.aisupText") : kmEdit.manual ? t("map.km.manualText") : t("map.km.calcText")}</p>
             {!kmEdit.anchor && <div className="rv-layer-row" style={{ justifyContent: "space-between" }}>
               <span><b style={{ fontSize: 13 }}>{t("map.km.visible")}</b><br /><span className="rv-muted" style={{ fontSize: 12 }}>{t("map.km.visibleHint")}</span></span>
               <Switch checked={!kmEdit.hidden} onChange={(v) => kmCall("/visibility", { hidden: !v }, "put")} />
             </div>}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <Button onClick={() => { setKmNew({ lat: kmEdit.lat, lng: kmEdit.lng, text: kmText(kmEdit) }); setKmEdit(null); }}>{t("map.km.renumber")}</Button>
+              <Button onClick={() => { setKmNew({ lat: kmEdit.lat, lng: kmEdit.lng, text: kmText(kmEdit), id: kmEdit.id }); setKmEdit(null); }}>{t("map.km.renumber")}</Button>
               <Button danger onClick={() => { setKmDel(kmEdit); setKmEdit(null); }}>{t("map.km.delete")}</Button>
             </div>
             {kmEdit.manual && (
               <Popconfirm title={t("map.km.resetConfirm")} onConfirm={() => kmCall("/reset")}>
-                <Button block>{t("map.km.reset")}</Button>
+                <Button block>{t(kmEdit.source === "aisup" ? "map.km.aisupReset" : "map.km.reset")}</Button>
               </Popconfirm>
             )}
           </div>

@@ -114,6 +114,13 @@ class _Line:
         t = 0 if d == 0 else (along - self.cum[i]) / d
         return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
 
+    def sub(self, a0, a1):
+        """[[lat, lng], ...] of the line from `a0` to `a1` km along it (backwards when a1 < a0)."""
+        lo, hi = sorted((a0, a1))
+        inner = self.c[bisect.bisect_right(self.cum, lo):bisect.bisect_left(self.cum, hi)]
+        out = [[p[1], p[0]] for p in [self.point(lo), *inner, self.point(hi)]]
+        return out if a0 <= a1 else out[::-1]
+
     def km_at(self, along):
         for a0, a1, c0, c1 in self.pieces:
             if a0 - 1e-9 <= along <= a1 + 1e-9:

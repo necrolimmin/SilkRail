@@ -19,6 +19,8 @@ class User(Base):
     allowed_station_tabs: Mapped[list | None] = mapped_column(JSON, nullable=True)  # None = all station card tabs
     # tabs switched off for everyone that this user may still open (explicit exception, wins over the global switch)
     granted_station_tabs: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # ids of the MTUs attached to the user: only their data is shown (app.scope). None = all MTUs
+    allowed_mtus: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -389,6 +391,53 @@ class TrackWork(Base):
     repair_type: Mapped[str] = mapped_column(String(64))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class RoadWork(Base):
+    """A track worker's protocol (Yo'l xo'jaligi): works on the stretch of track between two km posts / pickets, from
+    `starts_at` till `ends_at`. Times are UTC. The stretch is kept as it was drawn when the protocol was saved, so a
+    km post corrected later does not move the works that were written down before."""
+    __tablename__ = "road_works"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    ends_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # finished ahead of time
+    reason: Mapped[str] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    km_from: Mapped[float] = mapped_column(Float)  # chainage of the ends: 3357.3 = km 3357, picket 3
+    km_to: Mapped[float] = mapped_column(Float)
+    from_lat: Mapped[float] = mapped_column(Float)
+    from_lng: Mapped[float] = mapped_column(Float)
+    to_lat: Mapped[float] = mapped_column(Float)
+    to_lng: Mapped[float] = mapped_column(Float)
+    path: Mapped[list] = mapped_column(JSON)  # [[lat, lng], ...]
+    length_m: Mapped[int] = mapped_column(Integer, default=0)
+    line: Mapped[str | None] = mapped_column(String(64), nullable=True)  # the map line the stretch was taken from
+    mtu_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)  # by the middle of the stretch
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    author_name: Mapped[str] = mapped_column(String(128), default="")  # stays when the user is deleted
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class TrackClass(Base):
+    """A stretch of track classified by a track worker by one parameter (Yo'l xo'jaligi, the classification of the
+    tracks): its kind, whether it is electrified, its fence. The parameters are independent: one stretch may be
+    classified by one of them only. On every metre of track a parameter has one value: a stretch classified later
+    cuts the overlapping part out of the earlier ones (app.roadworks.cut)."""
+    __tablename__ = "track_classes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    param: Mapped[str] = mapped_column(String(16), index=True)  # roadworks.CLASSES
+    value: Mapped[str] = mapped_column(String(32))
+    km_from: Mapped[float] = mapped_column(Float)
+    km_to: Mapped[float] = mapped_column(Float)
+    path: Mapped[list] = mapped_column(JSON)  # [[lat, lng], ...]
+    length_m: Mapped[int] = mapped_column(Integer, default=0)
+    mtu_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    author_name: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    batch: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the stretches saved together (one form)
 
 
 class Scale(Base):

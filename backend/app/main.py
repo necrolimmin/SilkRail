@@ -6,7 +6,8 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect, text
 
 from .db import Base, engine
-from .routers import auth_routes, map_routes, station_routes, dashboard_routes, analytics_routes, users_routes, records_routes, argus_routes
+from .routers import (auth_routes, map_routes, station_routes, dashboard_routes, analytics_routes, users_routes, records_routes,
+                      argus_routes, roadworks_routes)
 
 Base.metadata.create_all(engine)
 # lightweight migrations for databases created before these columns existed
@@ -14,10 +15,12 @@ _NEW_COLUMNS = [
     ("users", "allowed_pages", "JSON"),
     ("users", "allowed_station_tabs", "JSON"),
     ("users", "granted_station_tabs", "JSON"),
+    ("users", "allowed_mtus", "JSON"),
     ("stations", "country", "VARCHAR(64) DEFAULT 'O''zbekiston'"),
     ("stations", "road_name", "VARCHAR(128) DEFAULT 'O''zbekiston Temir Yo''llari (O''TY)'"),
     ("stations", "mtu_listed", "BOOLEAN DEFAULT FALSE"),
     ("argus_cameras", "title", "VARCHAR(200)"),
+    ("track_classes", "batch", "INTEGER"),
 ]
 with engine.begin() as conn:
     for table, col, ddl in _NEW_COLUMNS:
@@ -29,6 +32,14 @@ with engine.begin() as conn:
     # project was renamed RailVision -> SilkRail
     conn.execute(text("UPDATE stations SET leader_email = REPLACE(leader_email, '@railvision.uz', '@silkrail.uz') "
                       "WHERE leader_email LIKE '%@railvision.uz'"))
+
+# strict division by MTU: every station belongs to the MTU whose territory it stands in (app.scope)
+from . import scope  # noqa: E402
+from .db import SessionLocal  # noqa: E402
+with SessionLocal() as _db:
+    _moved = scope.sync_stations(_db)
+    if _moved:
+        print(f"[SilkRail] stations moved to the MTU of their territory: {_moved}")
 
 app = FastAPI(title="SilkRail API", version="1.0.0")
 app.add_middleware(
@@ -49,7 +60,8 @@ async def isolate_uploads(request, call_next):
     return resp
 
 
-for r in (auth_routes, map_routes, station_routes, dashboard_routes, analytics_routes, users_routes, records_routes, argus_routes):
+for r in (auth_routes, map_routes, station_routes, dashboard_routes, analytics_routes, users_routes, records_routes, argus_routes,
+          roadworks_routes):
     app.include_router(r.router)
 app.include_router(users_routes.settings_router)
 

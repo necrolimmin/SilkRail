@@ -8,3 +8,6 @@ backend/static/uploads/
 
 # backups made by python -m app.sync_mtu --apply
 *.before-mtu-*
+
+# local db copies made before manual fixes
+*.db.*

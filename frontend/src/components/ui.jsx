@@ -69,7 +69,7 @@ export function PeriodFilter({ value, onChange, showMtu = true, showMode = true 
   };
   return (
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-      {showMtu && (
+      {showMtu && mtus.length > 1 && (
         <Select allowClear placeholder={t("dash.searchMtu")} style={{ width: 200 }} value={value.mtu}
           onChange={(mtu) => onChange({ ...value, mtu })} options={mtus.map((m) => ({ value: m.id, label: `${m.short} MTU` }))} />
       )}

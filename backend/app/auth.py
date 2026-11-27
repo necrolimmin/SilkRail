@@ -77,10 +77,16 @@ def require_roles(*roles: str):
 
 PAGES = ["map", "dashboard", "cameras"]
 ADMIN_ROLES = ("superadmin", "admin")
+# a track worker ("puteyets"): writes the protocols of works on the track (app.roadworks) and is shown that section
+# only - a page of its own, which nobody else is given (the others open the section from the map)
+TRACKMAN = "trackman"
+ROADWORKS_PAGE = "roadworks"
 
 
 def user_pages(user: User) -> list[str]:
     """Pages the user may open; admins and users without a restriction see everything."""
+    if user.role == TRACKMAN:
+        return [ROADWORKS_PAGE]
     if user.role in ADMIN_ROLES or user.allowed_pages is None:
         return list(PAGES)
     return [p for p in PAGES if p in user.allowed_pages]
@@ -238,6 +244,8 @@ def restore_settings(db: Session) -> int:
 
 def user_base_tabs(user: User) -> list[str]:
     """What the user is allowed in principle (before the global switch-off)."""
+    if user.role == TRACKMAN:
+        return []  # no station card at all
     if user.role in ADMIN_ROLES or user.allowed_station_tabs is None:
         return list(STATION_TABS)
     return [t for t in STATION_TABS if t in user.allowed_station_tabs]
@@ -248,6 +256,8 @@ def user_station_tabs(user: User) -> list[str]:
     plus the switched-off tabs this user was explicitly granted."""
     if user.role in ADMIN_ROLES:
         return list(STATION_TABS)
+    if user.role == TRACKMAN:
+        return []
     allowed, hidden, granted = user_base_tabs(user), hidden_station_tabs(), user.granted_station_tabs or []
     return [t for t in STATION_TABS if (t in allowed and t not in hidden) or t in granted]
 

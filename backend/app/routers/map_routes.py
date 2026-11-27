@@ -10,16 +10,23 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..auth import ADMIN_ROLES, current_user, require_roles, user_pages
+from ..auth import ADMIN_ROLES, ROADWORKS_PAGE, current_user, require_roles, user_pages
 from ..db import get_db
 from .. import models as m
-from .. import chainage, km_fixes
+from .. import aisup_km, chainage, km_fixes, scope
 
+
+
+# the track worker's page (Yo'l xo'jaligi) is the map itself: he may look at everything on it (narrowed to his MTUs
+# as for anybody), but change nothing - what he writes are the protocols (app.routers.roadworks_routes)
 
 
 def _map_page(request: Request, u: m.User = Depends(current_user)):
-    # MTU list is shared with the dashboard / analytics filters
-    if request.url.path.rstrip("/") != "/api/map/mtus" and "map" not in user_pages(u):
+    path = request.url.path.rstrip("/")
+    if path == "/api/map/mtus":  # MTU list is shared with the dashboard / analytics filters
+        return
+    pages = user_pages(u)
+    if "map" not in pages and not (ROADWORKS_PAGE in pages and request.method == "GET"):
         raise HTTPException(403, "page_forbidden")
 
 
@@ -45,9 +52,12 @@ def _hav(a, b):
 
 
 @router.get("/mtus")
-def mtus(db: Session = Depends(get_db)):
+def mtus(u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     out = []
+    allowed = scope.user_mtus(u)
     for x in db.query(m.Mtu).all():
+        if allowed is not None and x.id not in allowed:
+            continue  # a user limited to some MTUs is not told about the others
         # an MTU with an official station list (app.sync_mtu) counts only those; halts and yards around them do not
         listed = db.query(func.count(m.Station.id)).filter(m.Station.mtu_id == x.id, m.Station.mtu_listed).scalar()
         counted = [m.Station.mtu_id == x.id] + ([m.Station.mtu_listed] if listed else [])
@@ -63,6 +73,18 @@ def mtus(db: Session = Depends(get_db)):
     return out
 
 
+@router.get("/territory")
+def territory(u: m.User = Depends(current_user), db: Session = Depends(get_db)):
+    """The exact borders of the MTUs the user may see: areas = [{mtuId, color, polygons}], a polygon being
+    [outer ring, hole, ...] of [lat, lng]. `limited` tells whether the user is confined to them, `bounds` is their box."""
+    allowed = scope.user_mtus(u)
+    ids = allowed if allowed is not None else {x for (x,) in db.query(m.Mtu.id).all()}
+    areas = scope.polygons(ids)
+    pts = [p for a in areas for poly in a["polygons"] for p in poly[0]]
+    bounds = [[min(p[0] for p in pts), min(p[1] for p in pts)], [max(p[0] for p in pts), max(p[1] for p in pts)]] if pts else None
+    return {"limited": allowed is not None, "areas": areas, "bounds": bounds}
+
+
 def _admin(u) -> bool:
     return u.role in ADMIN_ROLES
 
@@ -72,6 +94,7 @@ def stations(mtu: int | None = None, u: m.User = Depends(current_user), db: Sess
     q = db.query(m.Station)
     if not _admin(u):  # switched-off stations are seen (grey) by admins only
         q = q.filter(m.Station.is_active)
+    q = scope.stations(q, u)
     if mtu:
         q = q.filter(m.Station.mtu_id == mtu)
     return [{"id": s.id, "name": s.name, "code": s.esr_code, "lat": s.lat, "lng": s.lng, "mtuId": s.mtu_id,
@@ -80,8 +103,10 @@ def stations(mtu: int | None = None, u: m.User = Depends(current_user), db: Sess
 
 
 @router.get("/companies")
-def companies(kind: str | None = None, db: Session = Depends(get_db)):
+def companies(kind: str | None = None, u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     q = db.query(m.Company)
+    if scope.limited(u):
+        q = scope.stations(q.join(m.Station, m.Station.id == m.Company.station_id), u)
     if kind:
         q = q.filter(m.Company.kind == kind)
     return [{"id": c.id, "name": c.name, "kind": c.kind, "fuelMode": c.fuel_mode, "stationId": c.station_id,
@@ -93,9 +118,9 @@ def cameras(u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     own = [{"id": c.id, "name": c.name, "lat": c.lat, "lng": c.lng, "online": c.online, "stationId": c.station_id,
             "streamUrl": c.stream_url} for c in db.query(m.Camera).all()]
     out = own + _argus_markers(db)
-    if not _admin(u):  # cameras of a station switched off are hidden with it
-        off = {sid for (sid,) in db.query(m.Station.id).filter(m.Station.is_active.is_(False)).all()}
-        out = [c for c in out if c["stationId"] not in off]
+    seen = scope.seen_station_ids(db, u)  # not the cameras of a station switched off or of another MTU
+    if seen is not None:
+        out = [c for c in out if c["stationId"] in seen]
     return out
 
 
@@ -126,43 +151,42 @@ def _argus_markers(db: Session) -> list[dict]:
 
 
 @router.get("/crossings")
-def crossings(db: Session = Depends(get_db)):
+def crossings(u: m.User = Depends(current_user), db: Session = Depends(get_db)):
+    q = db.query(m.Crossing)
+    if scope.limited(u):
+        q = scope.stations(q.join(m.Station, m.Station.id == m.Crossing.station_id), u)
     return [{"id": c.id, "name": c.name, "lat": c.lat, "lng": c.lng, "km": c.km, "isProtected": c.is_protected}
-            for c in db.query(m.Crossing).all()]
+            for c in q.all()]
 
 
 @router.get("/warnings")
-def warnings(db: Session = Depends(get_db)):
+def warnings(u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     return [{"id": w.id, "title": w.title, "level": w.level, "lat": w.lat, "lng": w.lng, "createdAt": w.created_at.isoformat()}
-            for w in db.query(m.MapWarning).all()]
+            for w in db.query(m.MapWarning).all() if scope.point_ok(u, w.lat, w.lng)]
 
 
 @lru_cache
 def lines_mtu_geojson() -> dict:
-    path = os.path.join(DATA_DIR, "lines_mtu.geojson")
-    if not os.path.exists(path):
-        return lines_geojson()
-    with open(path, encoding="utf-8") as f:
-        g = json.load(f)
-    have = {f["properties"]["id"]: f["properties"] for f in g["features"]}
-    for f in km_fixes.EXTRA_LINES:
-        like = have.get(km_fixes.EXTRA_LIKE.get(f["properties"]["id"]))
-        if f["properties"]["id"] not in have and like:
-            g["features"].append({**f, "properties": {**like, "id": f["properties"]["id"], "title": f["properties"]["title"]}})
-    return g
+    """The lines cut exactly at the borders of the MTU territories (app.scope), each piece with its mtuId and colour."""
+    return {"type": "FeatureCollection", "features": scope.lines_by_mtu(lines_geojson()["features"])}
 
 
 @router.get("/lines")
-def lines(divideByMtu: bool = False):
+def lines(divideByMtu: bool = False, u: m.User = Depends(current_user)):
+    allowed = scope.user_mtus(u)
+    if allowed is not None:  # only the tracks of the user's MTUs (the per-MTU pieces: a line is cut at the border)
+        g = lines_mtu_geojson()
+        return {**g, "features": [f for f in g["features"] if f["properties"].get("mtuId") in allowed]}
     return lines_mtu_geojson() if divideByMtu else lines_geojson()
 
 
 @router.get("/line-list")
-def line_list(minKm: float = 15):
+def line_list(minKm: float = 15, u: m.User = Depends(current_user)):
     """Lines long enough to be picked in the UI (e.g. for track works)."""
     out = []
+    mine = scope.line_ids(u)
     for f in lines_geojson()["features"]:
-        if (f["properties"].get("lengthKm") or 999) < minKm:
+        if (f["properties"].get("lengthKm") or 999) < minKm or (mine is not None and f["properties"]["id"] not in mine):
             continue
         item = {"id": f["properties"]["id"], "title": f["properties"]["title"], "lengthKm": f["properties"].get("lengthKm")}
         rng = chainage.km_range(item["id"])  # lines tied to the MTU scheme count real km posts
@@ -195,27 +219,48 @@ def km_marks(line: str | None = None, pickets: bool = False, bbox: str | None = 
     step = 0.1 if pickets else every if every in (1, 2, 5, 10) else (1 if (line or bbox) else 10)
     admin = _admin(u)
     out = [k for k in chainage.marks(step, bb) if (not line or k["line"] == line) and (admin or not k["hidden"])]
+    limited = scope.limited(u)  # km posts of the user's MTUs only (a line is cut where it leaves the MTU)
+    mine = scope.line_ids(u)  # None = all lines
+    if limited:
+        out = [k for k in out if scope.point_ok(u, k["lat"], k["lng"], k["line"])]
     for f in lines_geojson()["features"]:
         lid = f["properties"]["id"]
         if line and lid != line:
             continue
         if not line and (f["properties"].get("lengthKm") or 999) < 5:
             continue
+        if mine is not None and lid not in mine:
+            continue  # no piece of this line is in the user's MTUs: nothing of it could pass, do not walk it
         c = f["geometry"]["coordinates"]
         if chainage.calibrated(lid) or chainage.in_area(*c[len(c) // 2]):
             continue
         for lng, lat, km in _walk(f["geometry"]["coordinates"], step):
             if bb and not (bb[0] <= lng <= bb[2] and bb[1] <= lat <= bb[3]):
                 continue
+            if limited and not scope.point_ok(u, lat, lng, lid):
+                continue
             out.append({"line": lid, "km": round(km, 1), "label": f"{round(km, 1):g}" if not pickets else f"{km:.1f}", "lat": lat, "lng": lng})
             if len(out) > 6000:
                 break
+    if not line and aisup_km.available():
+        # Toshkent MTU: the real km posts / pickets from AISUP (app.aisup_km) replace the counted ones; a counted mark
+        # stays only where AISUP has none (tracks it does not have, such as the Parkent branch)
+        real = aisup_km.marks(step, bb, admin=admin)
+        if limited:
+            real = [k for k in real if scope.point_ok(u, k["lat"], k["lng"])]
+        out = [k for k in out if not aisup_km.covered(k["lat"], k["lng"])] + real
     return out
 
 
 @router.get("/trains")
-def live_trains():
+def live_trains(u: m.User = Depends(current_user)):
     """Simulated live train positions moving along the lines."""
+    if scope.limited(u):
+        return [x for x in _trains() if scope.point_ok(u, x["lat"], x["lng"], x["id"].rsplit("-", 1)[0])]
+    return _trains()
+
+
+def _trains():
     t = time.time()
     out = []
     for i, f in enumerate(lines_geojson()["features"]):
@@ -248,8 +293,11 @@ def search(q: str, u: m.User = Depends(current_user), db: Session = Depends(get_
     qs = db.query(m.Station).filter((m.Station.name.ilike(like)) | (m.Station.esr_code.ilike(like)))
     if not _admin(u):
         qs = qs.filter(m.Station.is_active)
-    sts = qs.limit(10).all()
-    cs = db.query(m.Company).filter(m.Company.name.ilike(like)).limit(5).all()
+    sts = scope.stations(qs, u).limit(10).all()
+    cq = db.query(m.Company).filter(m.Company.name.ilike(like))
+    if scope.limited(u):
+        cq = scope.stations(cq.join(m.Station, m.Station.id == m.Company.station_id), u)
+    cs = cq.limit(5).all()
     return [{"type": "station", "id": s.id, "name": s.name, "code": s.esr_code, "lat": s.lat, "lng": s.lng} for s in sts] + \
            [{"type": "company", "id": c.id, "name": c.name, "lat": c.lat, "lng": c.lng} for c in cs]
 
@@ -264,6 +312,15 @@ class KmPostIn(BaseModel):
     lat: float
     lng: float
     hidden: bool | None = None
+    id: str | None = None  # an AISUP mark (app.aisup_km): the change concerns that mark only, nothing is re-counted
+
+
+def _aisup(mark_id: str | None) -> bool:
+    if not mark_id:
+        return False
+    if not aisup_km.is_mark(mark_id):
+        raise HTTPException(404, "nothing")
+    return True
 
 
 def _km_value(km: float) -> float:
@@ -276,6 +333,7 @@ class KmSetIn(BaseModel):
     text: str
     lat: float
     lng: float
+    id: str | None = None
 
 
 @router.post("/km-posts/set", dependencies=admin_only)
@@ -284,14 +342,23 @@ def set_km_post(body: KmSetIn):
     km = chainage.parse_km(body.text)
     if km is None:
         raise HTTPException(400, "km")
-    r = chainage.set_anchor(_km_value(km), body.lat, body.lng)
+    km = _km_value(km)
+    if _aisup(body.id):  # an AISUP mark gets another number
+        aisup_km.renumber(body.id, km)
+        return {"km": km, "counted": True, "text": chainage.fmt(km)["text"]}
+    if aisup_km.available() and aisup_km.covered(body.lat, body.lng):
+        # where AISUP has the km, a counted anchor would not be seen: the km is added as a mark of its own, right here
+        aisup_km.add(km, body.lat, body.lng)
+        return {"km": km, "counted": True, "text": chainage.fmt(km)["text"]}
+    r = chainage.set_anchor(km, body.lat, body.lng)
     if not r:
         raise HTTPException(400, "too_far_from_track")
     return {**r, "text": chainage.fmt(r["km"])["text"]}
 
 
 class KmDeleteIn(BaseModel):
-    line: str
+    line: str | None = None
+    id: str | None = None
     km: float
     kmTo: float | None = None
     lat: float
@@ -301,7 +368,12 @@ class KmDeleteIn(BaseModel):
 @router.post("/km-posts/delete", dependencies=admin_only)
 def delete_km_posts(body: KmDeleteIn):
     """Deletes a km post with its pickets, a stretch of them (kmTo), or one picket."""
-    n = chainage.delete_marks(body.line, _km_value(body.km), _km_value(body.km if body.kmTo is None else body.kmTo), body.lat, body.lng)
+    if _aisup(body.id):
+        n = aisup_km.delete(body.id, None if body.kmTo is None else _km_value(body.kmTo))
+    elif not body.line:
+        raise HTTPException(400, "nothing")
+    else:
+        n = chainage.delete_marks(body.line, _km_value(body.km), _km_value(body.km if body.kmTo is None else body.kmTo), body.lat, body.lng)
     if not n:
         raise HTTPException(400, "nothing")
     return {"deleted": n}
@@ -309,28 +381,37 @@ def delete_km_posts(body: KmDeleteIn):
 
 class KmRestoreIn(BaseModel):
     g: int | None = None
+    aisup: bool = False
 
 
 @router.post("/km-posts/restore", dependencies=admin_only)
 def restore_km_posts(body: KmRestoreIn):
+    if body.aisup:
+        return {"restored": aisup_km.restore(body.g)}
     return {"restored": chainage.restore_marks(body.g)}
 
 
 @router.get("/km-posts/edits", dependencies=admin_only)
 def km_edits():
     """The journal of hand-made changes for the km editor."""
-    return chainage.journal()
+    return chainage.journal() + aisup_km.journal()
 
 
 @router.post("/km-posts/reset-all", dependencies=admin_only)
 def reset_km_edits():
     chainage.reset_edits()
+    aisup_km.reset_all()
     return {"ok": True}
 
 
 @router.post("/km-posts", dependencies=admin_only)
 def move_km_post(body: KmPostIn):
-    """The km post / picket `km` really stands here (snapped to the nearest track)."""
+    """The km post / picket `km` really stands here (snapped to the nearest track; an AISUP mark is put where dropped)."""
+    if _aisup(body.id):  # a km post takes its pickets along; it cannot be carried past the posts next to it
+        r = aisup_km.move(body.id, body.lat, body.lng)
+        if not isinstance(r, dict):
+            raise HTTPException(400, r or "nothing")
+        return {"ok": True, **r}
     r = chainage.set_anchor(_km_value(body.km), body.lat, body.lng)
     if not r:
         raise HTTPException(400, "too_far_from_track")
@@ -360,12 +441,16 @@ def pull_km_post(body: KmPullIn):
 
 @router.post("/km-posts/reset", dependencies=admin_only)
 def reset_km_post(body: KmPostIn):
-    """Back to the calculated place."""
+    """Back to the calculated place (an AISUP mark: to its AISUP place and number; one added by hand is removed)."""
+    if _aisup(body.id):
+        return {"ok": aisup_km.reset(body.id)}
     return {"ok": chainage.remove_anchor(_km_value(body.km), body.lat, body.lng)}
 
 
 @router.put("/km-posts/visibility", dependencies=admin_only)
 def km_post_visibility(body: KmPostIn):
+    if _aisup(body.id):
+        return {"ok": aisup_km.set_hidden(body.id, bool(body.hidden))}
     chainage.set_hidden(_km_value(body.km), body.lat, body.lng, bool(body.hidden))
     return {"ok": True}
 
@@ -385,8 +470,9 @@ class WorkIn(BaseModel):
 
 
 @router.get("/works")
-def works(db: Session = Depends(get_db)):
+def works(u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     out = []
+    limited = scope.limited(u)
     feats = {f["properties"]["id"]: f for f in lines_geojson()["features"]}
     for w in db.query(m.TrackWork).order_by(m.TrackWork.created_at.desc()).all():
         geom = []
@@ -396,9 +482,37 @@ def works(db: Session = Depends(get_db)):
         if f and len(geom) < 2:
             pts = [(lng, lat) for lng, lat, km in _walk(f["geometry"]["coordinates"], 1) if w.km_start <= km <= w.km_end]
             geom = [[p[1], p[0]] for p in pts]
+        if limited:  # a work is shown where it touches the user's MTUs, and only that part of it
+            geom = _work_mine(u, w.line, geom)
+            if not geom:
+                continue
         out.append({"id": w.id, "line": w.line, "kmStart": w.km_start, "kmEnd": w.km_end, "picketStart": w.picket_start,
                     "picketEnd": w.picket_end, "repairType": w.repair_type, "createdAt": w.created_at.isoformat(), "path": geom})
     return out
+
+
+def _work_ok(u, line: str, geom) -> bool:
+    """A track work belongs to the MTU its stretch lies in (taken by the middle of the stretch).
+    A work with no place on the map (unknown line, km past its end) belongs to no MTU."""
+    if not scope.limited(u):
+        return True
+    if not geom:
+        return False
+    lat, lng = geom[len(geom) // 2]
+    return scope.point_ok(u, lat, lng, line)
+
+
+def _work_mine(u, line: str, geom) -> list:
+    """The part of a work's stretch that lies in the user's MTUs."""
+    return [p for p in geom if scope.point_ok(u, p[0], p[1], line)]
+
+
+def _work_geom(w) -> list:
+    geom = chainage.path(w.line, w.km_start + (w.picket_start - 1) / 10, w.km_end + w.picket_end / 10)
+    f = next((f for f in lines_geojson()["features"] if f["properties"]["id"] == w.line), None)
+    if f and len(geom) < 2:
+        geom = [[lat, lng] for lng, lat, km in _walk(f["geometry"]["coordinates"], 1) if w.km_start <= km <= w.km_end]
+    return geom
 
 
 @router.post("/works")
@@ -407,15 +521,20 @@ def add_work(body: WorkIn, u=Depends(current_user), db: Session = Depends(get_db
         raise HTTPException(400, "km range")
     w = m.TrackWork(line=body.line, km_start=body.kmStart, km_end=body.kmEnd, picket_start=body.picketStart,
                     picket_end=body.picketEnd, repair_type=body.repairType, created_by=u.id)
+    if scope.limited(u):  # the whole stretch must lie in the MTUs attached to the user
+        geom = _work_geom(w)
+        if not geom or len(_work_mine(u, w.line, geom)) != len(geom):
+            raise HTTPException(403, "mtu_forbidden")
     db.add(w)
     db.commit()
     return {"id": w.id}
 
 
 @router.delete("/works/{wid}")
-def del_work(wid: int, db: Session = Depends(get_db)):
+def del_work(wid: int, u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     w = db.get(m.TrackWork, wid)
-    if w:
+    # a work of another MTU is answered like a work that is not there, so ids cannot be probed
+    if w and _work_ok(u, w.line, _work_geom(w)):
         db.delete(w)
         db.commit()
     return {"ok": True}
@@ -474,8 +593,9 @@ def add_station(body: StationIn, db: Session = Depends(get_db)):
     if body.snap and dkm > 3:
         raise HTTPException(400, "too_far_from_track")
     from ..network import mtu_for
-    code = mtu_for(lat, lng)
-    mtu = db.query(m.Mtu).filter(m.Mtu.code == code).first()
+    mtu = db.get(m.Mtu, scope.station_mtu(lat, lng) or 0)  # by territory; outside every territory, by the nearest MTU
+    if not mtu:
+        mtu = db.query(m.Mtu).filter(m.Mtu.code == mtu_for(lat, lng)).first()
     esr = (body.esr or "").strip() or str(790000 + db.query(func.count(m.Station.id)).scalar())
     s = m.Station(name=body.name.strip(), esr_code=esr, mtu_id=mtu.id, lat=lat, lng=lng, line=line_id or "-",
                   point_type="To'xtash punkti" if body.kind == "halt" else "Ajratilgan",
@@ -581,6 +701,8 @@ def patch_object(kind: str, oid: int, body: ObjectPatch, db: Session = Depends(g
         if not (-90 <= body.lat <= 90 and -180 <= body.lng <= 180):
             raise HTTPException(400, "coords")
         obj.lat, obj.lng = body.lat, body.lng
+        if kind == "station" and not obj.mtu_listed:
+            obj.mtu_id = scope.station_mtu(obj.lat, obj.lng) or obj.mtu_id
     if kind == "station" and body.esr is not None and body.esr.strip():
         obj.esr_code = body.esr.strip()[:16]
     if kind == "station" and body.active is not None:
@@ -640,8 +762,8 @@ def delete_object(kind: str, oid: int, db: Session = Depends(get_db)):
 
 
 @router.get("/markers")
-def markers(db: Session = Depends(get_db)):
-    return [_marker_out(x) for x in db.query(m.MapMarker).order_by(m.MapMarker.id)]
+def markers(u: m.User = Depends(current_user), db: Session = Depends(get_db)):
+    return [_marker_out(x) for x in db.query(m.MapMarker).order_by(m.MapMarker.id) if scope.point_ok(u, x.lat, x.lng)]
 
 
 class MarkerIn(BaseModel):

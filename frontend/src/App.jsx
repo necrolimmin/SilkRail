@@ -58,6 +58,7 @@ function Themed() {
             <Route path="/" element={<Protected page="map"><MapPage /></Protected>} />
             <Route path="/dashboard" element={<Protected page="dashboard"><Dashboard /></Protected>} />
             <Route path="/cameras" element={<Protected page="cameras"><Cameras /></Protected>} />
+            <Route path="/roadworks" element={<Protected page="roadworks"><MapPage trackman /></Protected>} />
             <Route path="/profile" element={<Protected><Profile /></Protected>} />
             <Route path="/users" element={<Protected admin><Users /></Protected>} />
             <Route path="*" element={<Navigate to="/" replace />} />

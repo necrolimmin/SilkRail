@@ -4,28 +4,41 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, case
 from sqlalchemy.orm import Session
 
-from ..auth import require_page
+from ..auth import ADMIN_ROLES, current_user, require_page
 from ..db import get_db
 from .. import models as m
+from .. import scope as mtu_scope
 from .common import bucket_expr, parse_range
 from .station_routes import finance_aggregate, CAT_NAMES
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"], dependencies=[Depends(require_page("dashboard"))])
 
 
-def _station_ids(db: Session, mtu: int | None):
-    if not mtu:
+def _station_ids(db: Session, mtu: int | None, u: m.User):
+    """Stations the numbers are counted over: the chosen MTU, inside the MTUs attached to the user. None = all."""
+    admin = u.role in ADMIN_ROLES
+    if not mtu and admin:
         return None
-    return [r[0] for r in db.query(m.Station.id).filter(m.Station.mtu_id == mtu)]
+    q = mtu_scope.stations(db.query(m.Station.id), u)
+    if not admin:  # a station switched off does not exist for the other users
+        q = q.filter(m.Station.is_active)
+    if mtu:
+        q = q.filter(m.Station.mtu_id == mtu)
+    return [r[0] for r in q]
+
+
+def _seen(q, u: m.User):
+    """For non-admins: without the stations switched off (q has Station in it)."""
+    return q if u.role in ADMIN_ROLES else q.filter(m.Station.is_active)
 
 
 @router.get("/fuel")
 def fuel(mode: str = "days", start: str | None = None, end: str | None = None, mtu: int | None = None,
-         scope: str = "all", db: Session = Depends(get_db)):
+         scope: str = "all", u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     s, e = parse_range(start, end, mode)
     b = bucket_expr(mode, m.FuelOperation.day)
     q = db.query(m.FuelOperation).filter(m.FuelOperation.day >= s, m.FuelOperation.day <= e, m.FuelOperation.op == "loading")
-    ids = _station_ids(db, mtu)
+    ids = _station_ids(db, mtu, u)
     if ids is not None:
         q = q.filter(m.FuelOperation.station_id.in_(ids))
     if scope in ("local", "export"):
@@ -51,11 +64,11 @@ def fuel(mode: str = "days", start: str | None = None, end: str | None = None, m
 
 @router.get("/fuel-cargo")
 def fuel_cargo(mode: str = "days", start: str | None = None, end: str | None = None, mtu: int | None = None,
-               scope: str = "all", db: Session = Depends(get_db)):
+               scope: str = "all", u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     s, e = parse_range(start, end, mode)
     b = bucket_expr(mode, m.FuelOperation.day)
     q = db.query(m.FuelOperation).filter(m.FuelOperation.day >= s, m.FuelOperation.day <= e)
-    ids = _station_ids(db, mtu)
+    ids = _station_ids(db, mtu, u)
     if ids is not None:
         q = q.filter(m.FuelOperation.station_id.in_(ids))
     if scope in ("local", "export"):
@@ -78,7 +91,8 @@ def fuel_cargo(mode: str = "days", start: str | None = None, end: str | None = N
 
 @router.get("/indicators")
 def indicators(category: int = 1, year: int | None = None, month: int | None = None, mtu: int | None = None,
-               q: str | None = None, page: int = 1, size: int = 10, db: Session = Depends(get_db)):
+               q: str | None = None, page: int = 1, size: int = 10, u: m.User = Depends(current_user),
+               db: Session = Depends(get_db)):
     today = date.today()
     year = year or today.year
     month = month or (today.month if year == today.year else 12)
@@ -88,6 +102,7 @@ def indicators(category: int = 1, year: int | None = None, month: int | None = N
     cur = func.sum(case(((iv.year == year), iv.fact), else_=0))
     base = db.query(m.Station.id, m.Station.name, prev, plan, cur).join(iv, iv.station_id == m.Station.id)\
         .filter(iv.category == category, iv.month <= month, iv.year.in_([year - 1, year]))
+    base = _seen(mtu_scope.stations(base, u), u)
     if mtu:
         base = base.filter(m.Station.mtu_id == mtu)
     if q:
@@ -105,10 +120,11 @@ def indicators(category: int = 1, year: int | None = None, month: int | None = N
 
 @router.get("/income-expense")
 def income_expense(metric: str = "staff", year: int | None = None, mtu: int | None = None, q: str | None = None,
-                   page: int = 1, size: int = 10, db: Session = Depends(get_db)):
+                   page: int = 1, size: int = 10, u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     year = year or date.today().year
     base = db.query(m.YearMetric, m.Station.name).join(m.Station, m.Station.id == m.YearMetric.station_id)\
         .filter(m.YearMetric.year == year, m.YearMetric.metric == metric)
+    base = _seen(mtu_scope.stations(base, u), u)
     if mtu:
         base = base.filter(m.Station.mtu_id == mtu)
     if q:
@@ -125,12 +141,16 @@ def income_expense(metric: str = "staff", year: int | None = None, mtu: int | No
 
 
 @router.get("/finance")
-def finance(start: str | None = None, end: str | None = None, mtu: int | None = None, db: Session = Depends(get_db)):
+def finance(start: str | None = None, end: str | None = None, mtu: int | None = None,
+            u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     s, e = parse_range(start, end, "any")
-    data = finance_aggregate(db, s, e, _station_ids(db, mtu))
+    data = finance_aggregate(db, s, e, _station_ids(db, mtu, u))
     by_mtu = []
+    allowed = mtu_scope.user_mtus(u)
     for x in db.query(m.Mtu).all():
-        ids = [r[0] for r in db.query(m.Station.id).filter(m.Station.mtu_id == x.id)]
+        if allowed is not None and x.id not in allowed:
+            continue
+        ids = [r[0] for r in _seen(db.query(m.Station.id).filter(m.Station.mtu_id == x.id), u)]
         a = finance_aggregate(db, s, e, ids)
         by_mtu.append({"mtuId": x.id, "name": x.short, "color": x.color, "income": a["incomeTotal"],
                        "fines": a["finesTotal"], "loaded": a["loaded"]["total"], "unloaded": a["unloaded"]["total"]})
@@ -138,9 +158,23 @@ def finance(start: str | None = None, end: str | None = None, mtu: int | None = 
 
 
 @router.get("/overview")
-def overview(db: Session = Depends(get_db)):
+def overview(u: m.User = Depends(current_user), db: Session = Depends(get_db)):
     """Top KPI cards for the dashboard header."""
     today = date.today()
+    ids = mtu_scope.station_ids(db, u)
+    if ids is not None:  # a user limited to some MTUs: the same cards, counted over those MTUs only
+        allowed = mtu_scope.user_mtus(u)
+        n = lambda col: db.query(func.count(col)).filter(col.in_(ids)).scalar() if ids else 0  # noqa: E731
+        return {
+            "stations": len(ids),
+            "activeStations": db.query(func.count(m.Station.id)).filter(m.Station.id.in_(ids), m.Station.is_active).scalar() if ids else 0,
+            "companies": n(m.Company.station_id),
+            "cameras": n(m.Camera.station_id) + n(m.ArgusCamera.station_id),
+            "workers": n(m.Worker.station_id),
+            "railwayLength": round(db.query(func.sum(m.Mtu.railway_length_km)).filter(m.Mtu.id.in_(allowed)).scalar() or 0, 1),
+            "todayTrains": int(db.query(func.sum(m.TrafficDaily.trains_in + m.TrafficDaily.trains_out))
+                               .filter(m.TrafficDaily.day == today, m.TrafficDaily.station_id.in_(ids)).scalar() or 0) if ids else 0,
+        }
     return {
         "stations": db.query(func.count(m.Station.id)).scalar(),
         "activeStations": db.query(func.count(m.Station.id)).filter(m.Station.is_active).scalar(),

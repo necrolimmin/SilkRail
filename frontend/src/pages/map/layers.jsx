@@ -127,6 +127,15 @@ export function kmIcon(km, { off = false, manual = false } = {}) {
   return cached(`km|${km}|${!!off}|${!!manual}`, () => div(`<div class="rv-km${off ? " off" : ""}${manual ? " manual" : ""}">${km}</div>`, [36, 16]));
 }
 
+/** warning sign in the middle of a stretch with works on the track; status: "active" | "planned" | "done" */
+export function roadworkIcon(status, on = false) {
+  return cached(`rw|${status}|${on}`, () => div(`<div class="rv-rw-sign ${status}${on ? " on" : ""}">${svg(TriangleAlert, 15)}</div>`, [30, 30]));
+}
+/** an end of the stretch that is being picked: "A" (start) or "B" (end) */
+export function roadworkEndIcon(letter) {
+  return cached(`rwe|${letter}`, () => div(`<div class="rv-rw-end">${letter}</div>`, [22, 22]));
+}
+
 /** Imperative marker-cluster layer: items = [{lat,lng,icon,type,onClick,tooltip,label,popup}]
  *  editable: clustering off, markers draggable, click -> onEdit(item), drop -> onMove(item, latlng) */
 export function ClusterLayer({ items, visible = true, editable = false, showLabels = true, onEdit, onMove }) {

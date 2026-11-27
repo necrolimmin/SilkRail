@@ -10,23 +10,30 @@ import uuid
 import zipfile
 from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..auth import ADMIN_ROLES, current_user, require_roles, require_station_tab, user_station_tabs
+from ..auth import ADMIN_ROLES, TRACKMAN, current_user, require_roles, require_station_tab, user_station_tabs
 from ..db import get_db
 from .. import models as m
+from .. import scope
 from .common import bucket_expr, parse_range, page
 
-def _visible_station(request: Request, u: m.User = Depends(current_user), db: Session = Depends(get_db)):
-    """A station switched off by an admin does not exist for the other users, whatever part of it is asked for."""
-    sid = request.path_params.get("sid")
-    if sid is None or u.role in ADMIN_ROLES or not str(sid).isdigit():
+def _visible_station(sid: int, u: m.User = Depends(current_user), db: Session = Depends(get_db)):
+    """A station switched off by an admin, or one outside the MTUs attached to the user, does not exist for that
+    user, whatever part of it is asked for.
+    `sid` is the path parameter, parsed here exactly as the endpoints parse it: read as raw text it could be written
+    so that this check did not recognise a number the endpoint still accepted ("+2", "2.0").
+    Every route of this router has {sid} in its path; a route without it belongs on another router."""
+    if u.role in ADMIN_ROLES:
         return
-    s = db.get(m.Station, int(sid))
-    if s is not None and not s.is_active:
+    if u.role == TRACKMAN:  # a track worker has the works on the track only: no station exists for him
+        raise HTTPException(404, "station")
+    s = db.get(m.Station, sid)
+    # the same answer for "no such station" and "not yours", so the ids of other MTUs' stations cannot be probed
+    if s is None or not s.is_active or not scope.station_ok(u, s):
         raise HTTPException(404, "station")
 
 

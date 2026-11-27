@@ -1,4 +1,4 @@
-import { Modal, Spin } from "antd";
+import { App, Modal, Spin } from "antd";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
@@ -24,6 +24,7 @@ const WIP = WIP_TABS;
 export default function StationModal({ id, onClose }) {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const { message } = App.useApp();
   const admin = isAdmin(user);
   // groups ("carriages") of tabs in the order admins set for everyone: [id, colour, title, [[key, icon, view], ...]]
   const GROUPS = stationLayout(user).map((g) => [g.id, g.color, groupTitle(t, g), g.tabs.filter((k) => VIEWS[k]).map((k) => [k, TAB_ICONS[k], VIEWS[k]])]);
@@ -38,7 +39,10 @@ export default function StationModal({ id, onClose }) {
     if (!id) return;
     setTab(first);
     setSt(null);
-    get(`/api/stations/${id}`).then(setSt);
+    get(`/api/stations/${id}`).then(setSt).catch((e) => {
+      message.warning(e.response?.status === 404 ? t("station.unavailable") : t("common.error"));
+      onClose?.();
+    });
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const Active = (tabs.find((x) => x[0] === tab) || tabs[0])?.[2];
 

@@ -147,7 +147,7 @@ function IndicatorsDashTab() {
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(10);
   const [mtus, setMtus] = useState([]);
-  useEffect(() => { get("/api/map/mtus").then(setMtus); }, []);
+  useEffect(() => { get("/api/map/mtus").then(setMtus).catch(() => {}); }, []);
   const { data, loading } = useFetch("/api/dashboard/indicators", { category: cat, year: ym.year(), month: ym.month() + 1, mtu, q, page, size });
   const y = ym.year();
   return (
@@ -156,7 +156,7 @@ function IndicatorsDashTab() {
         <h2 className="rv-title">{t("dash.indicatorsTitle")}</h2>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <Input.Search allowClear placeholder={t("common.search")} style={{ width: 200 }} onSearch={(v) => { setQ(v); setPage(1); }} />
-          <Select allowClear placeholder={t("dash.searchMtu")} style={{ width: 180 }} value={mtu} onChange={(v) => { setMtu(v); setPage(1); }} options={mtus.map((m) => ({ value: m.id, label: `${m.short} MTU` }))} />
+          {mtus.length > 1 && <Select allowClear placeholder={t("dash.searchMtu")} style={{ width: 180 }} value={mtu} onChange={(v) => { setMtu(v); setPage(1); }} options={mtus.map((m) => ({ value: m.id, label: `${m.short} MTU` }))} />}
           <DatePicker picker="month" value={ym} onChange={(v) => v && setYm(v)} allowClear={false} disabledDate={(d) => d.isAfter(dayjs())} />
         </div>
       </div>
@@ -197,7 +197,7 @@ function IncomeDashTab() {
   const [mtu, setMtu] = useState();
   const [page, setPage] = useState(1);
   const [mtus, setMtus] = useState([]);
-  useEffect(() => { get("/api/map/mtus").then(setMtus); }, []);
+  useEffect(() => { get("/api/map/mtus").then(setMtus).catch(() => {}); }, []);
   const { data, loading } = useFetch("/api/dashboard/income-expense", { metric, year: year.year(), mtu, page, size: 10 });
   const isMoney = metric === "income" || metric === "expense";
   const val = (v) => (isMoney ? money(v) : fmt(v));
@@ -206,7 +206,7 @@ function IncomeDashTab() {
       <div className="rv-toolbar">
         <h2 className="rv-title">{t("dash.incomeTitle")}</h2>
         <div style={{ display: "flex", gap: 8 }}>
-          <Select allowClear placeholder={t("dash.searchMtu")} style={{ width: 180 }} value={mtu} onChange={(v) => { setMtu(v); setPage(1); }} options={mtus.map((m) => ({ value: m.id, label: `${m.short} MTU` }))} />
+          {mtus.length > 1 && <Select allowClear placeholder={t("dash.searchMtu")} style={{ width: 180 }} value={mtu} onChange={(v) => { setMtu(v); setPage(1); }} options={mtus.map((m) => ({ value: m.id, label: `${m.short} MTU` }))} />}
           <DatePicker picker="year" value={year} onChange={(v) => v && setYear(v)} allowClear={false} disabledDate={(d) => d.isAfter(dayjs())} />
         </div>
       </div>
@@ -243,6 +243,7 @@ function FinanceDashTab() {
         {data && (
           <div className="rv-grid">
             <FinanceView data={data} t={t} />
+            {data.byMtu.length > 1 && (
             <div className="rv-card">
               <h3>{t("dash.byMtu")}</h3>
               <Chart height={320} option={{
@@ -254,6 +255,7 @@ function FinanceDashTab() {
                 ],
               }} />
             </div>
+            )}
           </div>
         )}
       </Loader>

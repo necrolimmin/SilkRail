@@ -63,7 +63,9 @@ export function AuthProvider({ children }) {
 export const useAuth = () => useContext(Ctx);
 
 /** Pages an admin can grant per user (keys match backend auth.PAGES). */
-export const PAGE_PATHS = { map: "/", dashboard: "/dashboard", cameras: "/cameras" };
+export const GRANT_PAGES = ["map", "dashboard", "cameras"];
+/** Every page; "roadworks" is the track worker's own page (role "trackman"): the others open that section from the map. */
+export const PAGE_PATHS = { map: "/", dashboard: "/dashboard", cameras: "/cameras", roadworks: "/roadworks" };
 export const isAdmin = (user) => ["superadmin", "admin"].includes(user?.role);
 export const canSee = (user, page) => !user?.pages || user.pages.includes(page);
 export const homePath = (user) => PAGE_PATHS[Object.keys(PAGE_PATHS).find((p) => canSee(user, p))] || "/profile";

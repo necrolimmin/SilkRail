@@ -3,11 +3,11 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pencil, Trash2, UserPlus } from "lucide-react";
 import api, { get } from "../api";
-import { PAGE_PATHS, useAuth } from "../store/auth";
+import { GRANT_PAGES, useAuth } from "../store/auth";
 import { STATION_TAB_KEYS } from "./station/tabKeys";
 import { dateTime } from "../utils";
 
-const PAGES = Object.keys(PAGE_PATHS);
+const PAGES = GRANT_PAGES;
 const ADMIN_ROLES = ["superadmin", "admin"];
 const PW_RE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{7,}$/;
 
@@ -23,6 +23,10 @@ export default function Users() {
   const access = Form.useWatch("access", form);
   const tabsAccess = Form.useWatch("tabsAccess", form);
   const pagesPicked = Form.useWatch("pages", form);
+  const mtuAccess = Form.useWatch("mtuAccess", form);
+  const [mtus, setMtus] = useState([]); // every MTU (an admin sees them all)
+  useEffect(() => { get("/api/map/mtus").then(setMtus).catch(() => {}); }, []);
+  const mtuName = (id) => mtus.find((x) => x.id === id);
   const hiddenTabs = me.hiddenStationTabs || []; // switched off for everyone in the sections switchboard
   const isHidden = (k) => hiddenTabs.includes(k);
 
@@ -30,24 +34,31 @@ export default function Users() {
   useEffect(load, []); // eslint-disable-line
 
   const pageName = (p) => t(`nav.${p}`);
-  const roles = ["superadmin", "admin", "moderator", "viewer"].filter((r) => r !== "superadmin" || me.role === "superadmin");
+  const roles = ["superadmin", "admin", "moderator", "viewer", "trackman"].filter((r) => r !== "superadmin" || me.role === "superadmin");
 
   const open = (row) => {
     setEditing(row || {});
     form.setFieldsValue(row
-      ? { username: row.username, fullName: row.fullName, role: row.role, password: "", access: row.restricted ? "some" : "all", pages: row.pages,
-          tabsAccess: row.tabsRestricted ? "some" : "all", stationTabs: row.stationTabs, grantedTabs: row.grantedTabs || [] }
-      : { username: "", fullName: "", role: "viewer", password: "", access: "some", pages: ["map"], tabsAccess: "all", stationTabs: ["home"], grantedTabs: [] });
+      ? { username: row.username, fullName: row.fullName, role: row.role, password: "", access: row.restricted ? "some" : "all", pages: row.pages.filter((p) => PAGES.includes(p)),
+          tabsAccess: row.tabsRestricted ? "some" : "all", stationTabs: row.stationTabs, grantedTabs: row.grantedTabs || [],
+          mtuAccess: row.mtusRestricted ? "some" : "all", mtus: row.mtus || [] }
+      : { username: "", fullName: "", role: "viewer", password: "", access: "some", pages: ["map"], tabsAccess: "all", stationTabs: ["home"], grantedTabs: [],
+          mtuAccess: "all", mtus: [] });
   };
 
   const submit = async (v) => {
     const isNew = !editing.id;
-    const restricted = !ADMIN_ROLES.includes(v.role) && v.access === "some";
-    const tabsRestricted = !ADMIN_ROLES.includes(v.role) && v.tabsAccess === "some";
+    // a track worker has one page of his own and no station card: the page and tab choices do not apply to him
+    const plain = !ADMIN_ROLES.includes(v.role) && v.role !== "trackman";
+    const restricted = plain && v.access === "some";
+    const tabsRestricted = plain && v.tabsAccess === "some";
+    const mtuRestricted = !ADMIN_ROLES.includes(v.role) && v.mtuAccess === "some";
     const body = {
       fullName: v.fullName, role: v.role, password: v.password || undefined,
       ...(tabsRestricted ? { stationTabs: v.stationTabs } : { allStationTabs: true }),
-      grantedTabs: ADMIN_ROLES.includes(v.role) ? [] : (v.grantedTabs || []).filter(isHidden),
+      grantedTabs: plain ? (v.grantedTabs || []).filter(isHidden) : [],
+      // "all MTUs" is said explicitly: a list that is simply absent must never open everything
+      ...(mtuRestricted ? { mtus: v.mtus } : { allMtus: true, mtus: null }),
     };
     try {
       if (isNew) await api.post("/api/admin/users", { ...body, username: v.username, pages: restricted ? v.pages : null, stationTabs: tabsRestricted ? v.stationTabs : null });
@@ -69,22 +80,28 @@ export default function Users() {
   const columns = [
     { title: t("auth.username"), dataIndex: "username", render: (v) => <b>{v}</b> },
     { title: t("users.fullName"), dataIndex: "fullName" },
-    { title: t("profile.role"), dataIndex: "role", render: (r) => <Tag color={ADMIN_ROLES.includes(r) ? "geekblue" : "default"}>{t(`users.roles.${r}`)}</Tag> },
+    { title: t("profile.role"), dataIndex: "role", render: (r) => <Tag color={ADMIN_ROLES.includes(r) ? "geekblue" : r === "trackman" ? "volcano" : "default"}>{t(`users.roles.${r}`)}</Tag> },
     {
       title: t("users.pages"), dataIndex: "pages",
-      render: (pages, r) => (r.restricted
+      render: (pages, r) => (r.role === "trackman" ? <Tag color="volcano">{t("nav.roadworks")}</Tag> : r.restricted
         ? (pages.length ? pages.map((p) => <Tag key={p} color="cyan">{pageName(p)}</Tag>) : <span className="rv-muted">{t("users.noPages")}</span>)
         : <Tag color="green">{t("users.allPages")}</Tag>),
     },
     {
       title: t("users.stationTabs"), dataIndex: "stationTabs", responsive: ["lg"],
-      render: (tabs, r) => (
+      render: (tabs, r) => (r.role === "trackman" ? <span className="rv-muted">—</span> :
         <span>{(r.tabsRestricted
         ? <Tag color="cyan" title={tabs.filter((k) => !isHidden(k)).map((k) => t(`station.tabs.${k}`)).join(", ")}>{t("users.tabsCount", { n: tabs.filter((k) => !isHidden(k)).length, total: STATION_TAB_KEYS.length - hiddenTabs.length })}</Tag>
         : <Tag color="green">{t("users.allTabs")}</Tag>)}
           {r.grantedTabs?.length > 0 && <Tag color="gold" title={r.grantedTabs.map((k) => t(`station.tabs.${k}`)).join(", ")}>+{r.grantedTabs.length} {t("users.grantedShort")}</Tag>}
         </span>
       ),
+    },
+    {
+      title: t("users.mtus"), dataIndex: "mtus", responsive: ["md"],
+      render: (ids, r) => (r.mtusRestricted
+        ? (ids.length ? ids.map((id) => <Tag key={id} color={mtuName(id)?.color}>{mtuName(id)?.short || id}</Tag>) : <span className="rv-muted">{t("users.noMtus")}</span>)
+        : <Tag color="green">{t("users.allMtus")}</Tag>),
     },
     { title: t("users.created"), dataIndex: "createdAt", render: dateTime, responsive: ["md"] },
     {
@@ -132,6 +149,21 @@ export default function Users() {
           </Form.Item>
           {adminRole ? (
             <div className="rv-muted" style={{ fontSize: 13, marginBottom: 16 }}>{t("users.adminAll")}</div>
+          ) : role === "trackman" ? (
+            <>
+              <div className="rv-muted" style={{ fontSize: 13, marginBottom: 16 }}>{t("users.trackmanHint")}</div>
+              <Form.Item name="mtuAccess" label={t("users.mtus")}>
+                <Radio.Group options={[{ value: "all", label: t("users.allMtus") }, { value: "some", label: t("users.onlySelected") }]} />
+              </Form.Item>
+              {mtuAccess === "some" && (
+                <Form.Item name="mtus" rules={[{ required: true, type: "array", min: 1, message: t("users.pickMtu") }]} style={{ marginTop: -8 }}>
+                  <Checkbox.Group style={{ display: "grid", gap: 6 }} options={mtus.map((x) => ({
+                    value: x.id,
+                    label: <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 3, background: x.color, marginRight: 8 }} />{x.name}</span>,
+                  }))} />
+                </Form.Item>
+              )}
+            </>
           ) : (
             <>
               <Form.Item name="access" label={t("users.pages")}>
@@ -150,6 +182,17 @@ export default function Users() {
                   <Checkbox.Group className="rv-tab-checks" options={STATION_TAB_KEYS.map((k) => ({
                     value: k, disabled: isHidden(k),
                     label: isHidden(k) ? <span>{t(`station.tabs.${k}`)} <span className="rv-muted" style={{ fontSize: 11 }}>· {t("sections.adminsOnly")}</span></span> : t(`station.tabs.${k}`),
+                  }))} />
+                </Form.Item>
+              )}
+              <Form.Item name="mtuAccess" label={t("users.mtus")} extra={t("users.mtusHint")}>
+                <Radio.Group options={[{ value: "all", label: t("users.allMtus") }, { value: "some", label: t("users.onlySelected") }]} />
+              </Form.Item>
+              {mtuAccess === "some" && (
+                <Form.Item name="mtus" rules={[{ required: true, type: "array", min: 1, message: t("users.pickMtu") }]} style={{ marginTop: -8 }}>
+                  <Checkbox.Group style={{ display: "grid", gap: 6 }} options={mtus.map((x) => ({
+                    value: x.id,
+                    label: <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 3, background: x.color, marginRight: 8 }} />{x.name}</span>,
                   }))} />
                 </Form.Item>
               )}

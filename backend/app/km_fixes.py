@@ -15,7 +15,6 @@ EXTRA_LINES = [
      "properties": {"id": "R900", "title": "Xovos — Dashtobod", "electrified": True, "optic": True, "usage": "main", "lengthKm": 28.1},
      "geometry": {"type": "LineString", "coordinates": [[68.81191, 40.21278], [68.498335, 40.133229]]}},
 ]
-EXTRA_LIKE = {"R900": "R90"}  # in the per-MTU colouring the extra line looks like this neighbour
 
 # (lat, lng, lat, lng): no km posts between these two points on a line that passes both. The connecting curve from
 # Yangiyer to the chord is neither the main line nor the chord; without this the main line's km would run on along it.

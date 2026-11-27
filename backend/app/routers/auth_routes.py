@@ -1,5 +1,5 @@
 import logging
-import random
+import secrets
 import re
 import time
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..auth import (check_captcha, create_tokens, current_user, decode, hash_password, hidden_station_tabs, new_captcha, station_layout,
                     user_pages, user_station_tabs, verify_password)
 from ..db import get_db
+from .. import scope
 from ..models import LoginHistory, Message, User
 
 router = APIRouter(prefix="/api", tags=["auth"])
@@ -29,7 +30,8 @@ class RefreshIn(BaseModel):
 def user_out(u: User) -> dict:
     return {"id": u.id, "username": u.username, "fullName": u.full_name, "role": u.role, "theme": u.theme, "lang": u.lang,
             "pages": user_pages(u), "stationTabs": user_station_tabs(u), "hiddenStationTabs": hidden_station_tabs(),
-            "stationLayout": station_layout()}
+            "stationLayout": station_layout(),
+            "mtus": sorted(scope.user_mtus(u)) if scope.limited(u) else None}  # None = all MTUs
 
 
 def _ua_parts(ua: str) -> tuple[str, str]:
@@ -69,6 +71,8 @@ def refresh(body: RefreshIn, db: Session = Depends(get_db)):
 
 # ---------- forgot password (code delivered via Telegram bot in prod; logged in dev) ----------
 _RESET: dict[str, dict] = {}
+RESET_TTL = 300    # seconds a code lives
+RESET_TRIES = 5    # wrong codes after which it is dead: 5 guesses out of a million per 5 minutes
 
 
 class ForgotStart(BaseModel):
@@ -92,9 +96,11 @@ PW_RE = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{7,}$")
 @router.post("/auth/forgot-password/start")
 def fp_start(body: ForgotStart, db: Session = Depends(get_db)):
     u = db.query(User).filter(User.username == body.username).first()
-    if u:
-        code = f"{random.randint(0, 999999):06d}"
-        _RESET[body.username] = {"code": code, "exp": time.time() + 300, "token": None}
+    live = _RESET.get(body.username)
+    # one code per user at a time: asking again while it is alive must not hand out fresh attempts
+    if u and not (live and live["exp"] > time.time()):
+        code = f"{secrets.randbelow(1000000):06d}"
+        _RESET[body.username] = {"code": code, "exp": time.time() + RESET_TTL, "token": None, "tries": 0}
         # TODO: send via Telegram bot (u.telegram_chat_id). For dev we log it.
         log.warning("Password reset code for %s: %s", body.username, code)
         print(f"[SilkRail] reset code for {body.username}: {code}")
@@ -104,16 +110,19 @@ def fp_start(body: ForgotStart, db: Session = Depends(get_db)):
 @router.post("/auth/forgot-password/verify")
 def fp_verify(body: ForgotVerify):
     r = _RESET.get(body.username)
-    if not r or r["exp"] < time.time() or r["code"] != body.code:
+    if not r or r["exp"] < time.time() or r.get("tries", 0) >= RESET_TRIES:
         raise HTTPException(400, "code_wrong")
-    r["token"] = f"{random.getrandbits(64):x}"
+    if not secrets.compare_digest(r["code"], body.code):
+        r["tries"] = r.get("tries", 0) + 1  # after RESET_TRIES wrong codes this code is dead until it expires
+        raise HTTPException(400, "code_wrong")
+    r["token"] = secrets.token_hex(16)
     return {"token": r["token"]}
 
 
 @router.post("/auth/forgot-password/reset")
 def fp_reset(body: ForgotReset, db: Session = Depends(get_db)):
     r = _RESET.get(body.username)
-    if not r or r["token"] != body.token:
+    if not r or not r["token"] or r["exp"] < time.time() or not secrets.compare_digest(r["token"], body.token):
         raise HTTPException(400, "token")
     if not PW_RE.match(body.password):
         raise HTTPException(400, "weak")

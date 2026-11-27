@@ -2,14 +2,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ..auth import (ADMIN_ROLES, PAGES, STATION_TABS, current_user, hash_password, hidden_station_tabs, require_roles,
+from ..auth import (ADMIN_ROLES, PAGES, STATION_TABS, TRACKMAN, current_user, hash_password, hidden_station_tabs, require_roles,
                     set_hidden_station_tabs, set_station_layout, station_layout, user_base_tabs, user_pages)
 from ..db import get_db
-from ..models import LoginHistory, MapMarker, Message, StationMedia, TrackWork, User
+from .. import scope
+from ..models import LoginHistory, MapMarker, Message, RoadWork, StationMedia, TrackWork, User
 from .auth_routes import PW_RE
 
 router = APIRouter(prefix="/api/admin/users", tags=["users"], dependencies=[Depends(require_roles(*ADMIN_ROLES))])
-ROLES = ["superadmin", "admin", "moderator", "viewer"]
+ROLES = ["superadmin", "admin", "moderator", "viewer", TRACKMAN]
 
 
 def admin_user_out(u: User) -> dict:
@@ -17,6 +18,8 @@ def admin_user_out(u: User) -> dict:
             "pages": user_pages(u), "restricted": u.role not in ADMIN_ROLES and u.allowed_pages is not None,
             "stationTabs": user_base_tabs(u), "tabsRestricted": u.role not in ADMIN_ROLES and u.allowed_station_tabs is not None,
             "grantedTabs": [t for t in STATION_TABS if t in (u.granted_station_tabs or [])],
+            # MTUs attached to the user (empty = all); admins are never limited
+            "mtus": sorted(scope.user_mtus(u) or []), "mtusRestricted": scope.limited(u),
             "createdAt": u.created_at.isoformat() if u.created_at else None}
 
 
@@ -43,6 +46,7 @@ class UserIn(BaseModel):
     pages: list[str] | None = None  # None = all pages
     stationTabs: list[str] | None = None  # None = all station card tabs
     grantedTabs: list[str] | None = None  # switched-off tabs this user may still open
+    mtus: list[int] | None = None  # MTU ids the user is limited to; None = all MTUs, [] = none
 
 
 class UserPatch(BaseModel):
@@ -54,6 +58,8 @@ class UserPatch(BaseModel):
     stationTabs: list[str] | None = None
     allStationTabs: bool = False
     grantedTabs: list[str] | None = None
+    mtus: list[int] | None = None
+    allMtus: bool = False  # true -> drop the MTU limit
 
 
 @router.get("")
@@ -78,7 +84,8 @@ def create_user(body: UserIn, me: User = Depends(current_user), db: Session = De
     _check_role(body.role, me)
     u = User(username=username, full_name=body.fullName.strip(), role=body.role,
              password_hash=hash_password(body.password), allowed_pages=_clean_pages(body.pages),
-             allowed_station_tabs=_clean_tabs(body.stationTabs), granted_station_tabs=_clean_tabs(body.grantedTabs) or None)
+             allowed_station_tabs=_clean_tabs(body.stationTabs), granted_station_tabs=_clean_tabs(body.grantedTabs) or None,
+             allowed_mtus=scope.clean_mtus(db, body.mtus))
     db.add(u)
     db.commit()
     return admin_user_out(u)
@@ -112,6 +119,10 @@ def update_user(uid: int, body: UserPatch, me: User = Depends(current_user), db:
         u.allowed_station_tabs = _clean_tabs(body.stationTabs)
     if body.grantedTabs is not None:
         u.granted_station_tabs = _clean_tabs(body.grantedTabs) or None
+    if body.allMtus:
+        u.allowed_mtus = None
+    elif body.mtus is not None:
+        u.allowed_mtus = scope.clean_mtus(db, body.mtus)
     db.commit()
     return admin_user_out(u)
 
@@ -127,7 +138,7 @@ def delete_user(uid: int, me: User = Depends(current_user), db: Session = Depend
         raise HTTPException(403, "role")
     db.query(LoginHistory).filter(LoginHistory.user_id == uid).delete(synchronize_session=False)
     db.query(Message).filter(Message.user_id == uid).delete(synchronize_session=False)
-    for model in (TrackWork, MapMarker, StationMedia):
+    for model in (TrackWork, MapMarker, StationMedia, RoadWork):  # (a protocol keeps its author's name)
         db.query(model).filter(model.created_by == uid).update({model.created_by: None}, synchronize_session=False)
     db.delete(u)
     db.commit()
