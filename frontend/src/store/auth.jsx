@@ -5,10 +5,16 @@ import { store } from "../utils";
 import { applyPalette, DEFAULT_PALETTE, paletteByKey } from "../palettes";
 
 const Ctx = createContext(null);
+/** After how many minutes without a touch the user is signed out; each user picks his own in the profile. */
+export const IDLE_CHOICES = [5, 10, 15, 25, 30, 60, 120];
+export const IDLE_DEFAULT = 25;
+const IDLE_SIGNS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "scroll"];
 
 export function AuthProvider({ children }) {
   const { i18n } = useTranslation();
   const [user, setUser] = useState(null);
+  // minutes of idleness the user was signed out after: the sign-in page says why it is shown
+  const [idleOut, setIdleOut] = useState(null);
   const [ready, setReady] = useState(false);
   const [theme, setThemeState] = useState(store.get("rv_theme", "light"));
   const [locked, setLocked] = useState(store.get("rv_locked", false));
@@ -28,6 +34,7 @@ export function AuthProvider({ children }) {
   const login = useCallback(async (payload) => {
     const { data } = await api.post("/api/auth/login", payload);
     tokens.set(data.accessToken, data.refreshToken);
+    setIdleOut(null);
     setUser(data.user);
     return data.user;
   }, []);
@@ -40,6 +47,29 @@ export function AuthProvider({ children }) {
     setLocked(false);
     store.set("rv_locked", false);
   }, []);
+
+  // Nobody at the screen: after the user's own number of minutes without a touch the session is closed. The clock
+  // is read, not counted, so a computer that slept signs out on waking.
+  const idleMinutes = user ? (user.idleMinutes || IDLE_DEFAULT) : null;
+  useEffect(() => {
+    if (!idleMinutes) return undefined;
+    let last = Date.now();
+    const touch = () => { last = Date.now(); };
+    const check = () => {
+      if (Date.now() - last < idleMinutes * 60000) return;
+      logout();
+      setIdleOut(idleMinutes);
+    };
+    for (const e of IDLE_SIGNS) window.addEventListener(e, touch, { passive: true, capture: true });
+    const timer = setInterval(check, 15000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      for (const e of IDLE_SIGNS) window.removeEventListener(e, touch, { capture: true });
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [idleMinutes, logout]);
+  const setIdleMinutes = (n) => api.patch("/api/user/me", { idleMinutes: n }).then((r) => setUser(r.data));
 
   const setTheme = (t) => {
     setThemeState(t);
@@ -54,7 +84,7 @@ export function AuthProvider({ children }) {
   const lock = (v) => { setLocked(v); store.set("rv_locked", v); };
 
   return (
-    <Ctx.Provider value={{ user, ready, login, logout, theme, setTheme, setLang, lang: i18n.language, locked, lock, palette, setPalette, refreshUser }}>
+    <Ctx.Provider value={{ user, ready, login, logout, theme, setTheme, setLang, lang: i18n.language, locked, lock, palette, setPalette, refreshUser, setIdleMinutes, idleOut }}>
       {children}
     </Ctx.Provider>
   );

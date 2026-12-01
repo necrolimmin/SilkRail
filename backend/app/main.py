@@ -16,6 +16,7 @@ _NEW_COLUMNS = [
     ("users", "allowed_station_tabs", "JSON"),
     ("users", "granted_station_tabs", "JSON"),
     ("users", "allowed_mtus", "JSON"),
+    ("users", "idle_minutes", "INTEGER DEFAULT 25"),
     ("stations", "country", "VARCHAR(64) DEFAULT 'O''zbekiston'"),
     ("stations", "road_name", "VARCHAR(128) DEFAULT 'O''zbekiston Temir Yo''llari (O''TY)'"),
     ("stations", "mtu_listed", "BOOLEAN DEFAULT FALSE"),

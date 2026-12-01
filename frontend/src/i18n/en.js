@@ -11,6 +11,7 @@ export default {
     page: "page", of: "of", status: "Status", date: "Date", name: "Name", actions: "Actions", mtu: "RRN", station: "Station",
   },
   auth: {
+    idleOut: "You were signed out: {{n}} min without activity. Sign in again.",
     welcome: "Welcome", subtitle: "Enter your credentials to sign in",
     username: "Username", password: "Password", captcha: "Enter the characters shown", login: "Sign in",
     logout: "Sign out", loginError: "Wrong username or password", captchaError: "Wrong verification code", success: "Signed in successfully!",
@@ -27,6 +28,8 @@ export default {
     mismatch: "Passwords do not match", weak: "Password is too weak", success: "Password has been set", devHint: "In dev mode the code is printed in the server console.",
   },
   profile: {
+    idle: "Sign out when idle", idleHint: "After this long without the mouse or the keyboard the system signs out by itself and asks you to sign in again.",
+    minutes: "{{n}} min", idleSaved: "Idle sign-out time saved",
     profile: "Profile", inbox: "Messages", lock: "Lock screen", changePassword: "Change password", theme: "Theme",
     light: "Light", dark: "Dark", lang: "Language", oldPassword: "Current password", newPassword: "New password", confirm: "Confirm new password",
     mismatch: "New passwords do not match", changed: "Password changed", oldWrong: "Current password is wrong",

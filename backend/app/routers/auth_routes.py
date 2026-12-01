@@ -27,8 +27,13 @@ class RefreshIn(BaseModel):
     refreshToken: str
 
 
+IDLE_CHOICES = (5, 10, 15, 25, 30, 60, 120)  # minutes; the same list the profile offers
+IDLE_DEFAULT = 25
+
+
 def user_out(u: User) -> dict:
     return {"id": u.id, "username": u.username, "fullName": u.full_name, "role": u.role, "theme": u.theme, "lang": u.lang,
+            "idleMinutes": u.idle_minutes or IDLE_DEFAULT,
             "pages": user_pages(u), "stationTabs": user_station_tabs(u), "hiddenStationTabs": hidden_station_tabs(),
             "stationLayout": station_layout(),
             "mtus": sorted(scope.user_mtus(u)) if scope.limited(u) else None}  # None = all MTUs
@@ -142,6 +147,7 @@ def me(u: User = Depends(current_user)):
 class MePatch(BaseModel):
     theme: str | None = None
     lang: str | None = None
+    idleMinutes: int | None = None
 
 
 @router.patch("/user/me")
@@ -150,6 +156,8 @@ def me_patch(body: MePatch, u: User = Depends(current_user), db: Session = Depen
         u.theme = body.theme
     if body.lang in ("uz", "ru", "en"):
         u.lang = body.lang
+    if body.idleMinutes in IDLE_CHOICES:
+        u.idle_minutes = body.idleMinutes
     db.commit()
     return user_out(u)
 

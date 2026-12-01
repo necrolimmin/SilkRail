@@ -11,6 +11,7 @@ export default {
     page: "sahifa", of: "dan", status: "Holat", date: "Sana", name: "Nomi", actions: "Amallar", mtu: "MTU", station: "Stansiya",
   },
   auth: {
+    idleOut: "Tizimdan chiqdingiz: {{n}} daqiqa harakatsiz. Qayta kiring.",
     welcome: "Xush kelibsiz", subtitle: "Tizimga kirish uchun ma'lumotlaringizni kiriting",
     username: "Foydalanuvchi nomi", password: "Parol", captcha: "Rasmdagi belgilarni kiriting", login: "Kirish",
     logout: "Chiqish", loginError: "Login yoki parol xato", captchaError: "Tekshiruv kodi noto'g'ri", success: "Tizimga muvaffaqiyatli kirdingiz!",
@@ -27,6 +28,8 @@ export default {
     mismatch: "Parollar mos kelmadi", weak: "Parol juda oddiy", success: "Parol muvaffaqiyatli o'rnatildi", devHint: "Dev rejimida kod server konsolida chiqadi.",
   },
   profile: {
+    idle: "Harakatsizlikda avtomatik chiqish", idleHint: "Shuncha vaqt sichqoncha va klaviaturaga tegilmasa, tizim o'zi chiqadi va qayta kirishni so'raydi.",
+    minutes: "{{n}} daqiqa", idleSaved: "Avtomatik chiqish vaqti saqlandi",
     profile: "Profil", inbox: "Xabarlar", lock: "Ekranni bloklash", changePassword: "Parolni o'zgartirish", theme: "Mavzu",
     light: "Yorug'", dark: "Qorong'u", lang: "Til", oldPassword: "Joriy parol", newPassword: "Yangi parol", confirm: "Yangi parolni tasdiqlang",
     mismatch: "Yangi parollar mos emas", changed: "Parol muvaffaqiyatli o'zgartirildi", oldWrong: "Joriy parol noto'g'ri",

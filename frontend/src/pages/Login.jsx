@@ -1,4 +1,4 @@
-import { App, Button, Form, Input, Modal, Segmented, Steps } from "antd";
+import { Alert, App, Button, Form, Input, Modal, Segmented, Steps } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
@@ -106,7 +106,7 @@ function RouteLine() {
 
 export default function Login() {
   const { t, i18n } = useTranslation();
-  const { user, login, setLang } = useAuth();
+  const { user, login, setLang, idleOut } = useAuth();
   const { message } = App.useApp();
   const nav = useNavigate();
   const loc = useLocation();
@@ -160,6 +160,7 @@ export default function Login() {
           <div className="eyebrow">{t("login.eyebrow")}</div>
           <h2>{t("auth.welcome")}</h2>
           <p className="rv-muted" style={{ marginTop: 0, marginBottom: 26 }}>{t("auth.subtitle")}</p>
+          {idleOut && <Alert type="info" showIcon style={{ marginBottom: 18 }} message={t("auth.idleOut", { n: idleOut })} />}
           <Form form={form} layout="vertical" onFinish={submit} requiredMark={false}>
             <Form.Item name="username" label={t("auth.username")} rules={[{ required: true }]}>
               <Input size="large" prefix={<UserRound size={16} />} autoComplete="username" />

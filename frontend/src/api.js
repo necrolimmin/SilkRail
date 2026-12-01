@@ -1,10 +1,21 @@
 import axios from "axios";
 
 export const API_URL = import.meta.env.VITE_API_URL || "";
+// The sign-in lives as long as the tab: it is kept in sessionStorage, so a closed browser or a new tab opens on the
+// sign-in page. Some browsers bring a closed tab back together with its sessionStorage ("continue where you left
+// off"); the time the page was left tells that apart from a reload, which comes back within seconds.
+const RELOAD_MS = 20000;
 const store = {
-  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
-  set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* noop */ } },
+  get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch { /* noop */ } },
 };
+try {
+  for (const k of ["rv_access", "rv_refresh"]) localStorage.removeItem(k); // where they were kept before, for days
+  const left = Number(sessionStorage.getItem("rv_left") || 0);
+  sessionStorage.removeItem("rv_left");
+  if (left && Date.now() - left > RELOAD_MS) for (const k of ["rv_access", "rv_refresh"]) sessionStorage.removeItem(k);
+} catch { /* noop */ }
+window.addEventListener("pagehide", () => { store.set("rv_left", String(Date.now())); });
 export const tokens = {
   get access() { return store.get("rv_access"); },
   get refresh() { return store.get("rv_refresh"); },

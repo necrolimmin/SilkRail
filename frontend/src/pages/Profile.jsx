@@ -1,16 +1,16 @@
-import { App, Avatar, Badge, Button, Form, Input, List, Segmented, Table, Tabs } from "antd";
+import { App, Avatar, Badge, Button, Form, Input, List, Segmented, Select, Table, Tabs } from "antd";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
-import { KeyRound, History, Mail, UserRound, SunMoon, Languages } from "lucide-react";
+import { KeyRound, History, Mail, UserRound, SunMoon, Languages, Timer } from "lucide-react";
 import api from "../api";
-import { useAuth } from "../store/auth";
+import { IDLE_CHOICES, IDLE_DEFAULT, useAuth } from "../store/auth";
 import { useFetch } from "../components/ui";
 import { dateTime } from "../utils";
 
 export default function Profile() {
   const { t } = useTranslation();
-  const { user, theme, setTheme, lang, setLang } = useAuth();
+  const { user, theme, setTheme, lang, setLang, setIdleMinutes } = useAuth();
   const { message } = App.useApp();
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") || "profile";
@@ -50,6 +50,11 @@ export default function Profile() {
                   <Segmented value={theme} onChange={setTheme} options={[{ value: "light", label: t("profile.light") }, { value: "dark", label: t("profile.dark") }]} /></div>
                 <div><div className="rv-muted" style={{ marginBottom: 6, display: "flex", gap: 6, alignItems: "center" }}><Languages size={15} />{t("profile.lang")}</div>
                   <Segmented value={lang} onChange={setLang} options={[{ value: "uz", label: "O'zbekcha" }, { value: "ru", label: "Русский" }, { value: "en", label: "English" }]} /></div>
+                <div><div className="rv-muted" style={{ marginBottom: 6, display: "flex", gap: 6, alignItems: "center" }}><Timer size={15} />{t("profile.idle")}</div>
+                  <Select value={user.idleMinutes || IDLE_DEFAULT} style={{ width: 180 }}
+                    onChange={(n) => setIdleMinutes(n).then(() => message.success(t("profile.idleSaved"))).catch(() => message.error(t("common.error")))}
+                    options={IDLE_CHOICES.map((n) => ({ value: n, label: t("profile.minutes", { n }) }))} />
+                  <div className="rv-muted" style={{ marginTop: 6, fontSize: 12 }}>{t("profile.idleHint")}</div></div>
               </div>
             ),
           },

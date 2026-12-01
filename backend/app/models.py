@@ -15,6 +15,8 @@ class User(Base):
     telegram_chat_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     theme: Mapped[str] = mapped_column(String(16), default="light")
     lang: Mapped[str] = mapped_column(String(4), default="uz")
+    # minutes without a touch after which the browser signs the user out; the user sets it in the profile
+    idle_minutes: Mapped[int | None] = mapped_column(Integer, default=25, nullable=True)
     allowed_pages: Mapped[list | None] = mapped_column(JSON, nullable=True)  # None = all pages
     allowed_station_tabs: Mapped[list | None] = mapped_column(JSON, nullable=True)  # None = all station card tabs
     # tabs switched off for everyone that this user may still open (explicit exception, wins over the global switch)
