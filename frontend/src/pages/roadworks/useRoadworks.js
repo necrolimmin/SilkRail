@@ -47,7 +47,7 @@ export function useRoadworks() {
   const setClassView = useCallback((fn) => setClassViewState((v) => { const n = fn(v); store.set(CLASS_VIEW_KEY, n); return n; }), []);
   const [classFocus, setClassFocus] = useState(null); // {paths, tick}: the map flies there
   const focusClass = useCallback((items) => setClassFocus({ paths: items.map((c) => c.path), tick: Date.now() }), []);
-  const [classForm, setClassForm] = useState(false);
+  const [classForm, setClassForm] = useState(null); // null | {} (a new one) | {group} (one of the list being changed)
 
   const fail = useCallback((e) => {
     const code = e?.response?.data?.detail;
@@ -76,22 +76,36 @@ export function useRoadworks() {
 
   const select = useCallback((id, fly = true) => setSelected((s) => (id == null ? null : { id, tick: fly ? Date.now() : s?.tick })), []);
 
-  const openClassForm = useCallback(() => { setForm(null); setClassForm(true); setDraft(NO_DRAFT); setPicking(null); }, []);
-  const closeClassForm = useCallback(() => { setClassForm(false); setDraft(NO_DRAFT); setPicking(null); }, []);
+  /** a new classification, or (`group`, a card of the list) the one saved together, to be changed */
+  const openClassForm = useCallback((group) => {
+    setForm(null);
+    setClassForm(group?.items ? { group } : {});
+    const path = group?.items?.[0]?.path;
+    setDraft(path?.length > 1 ? {
+      start: { km: group.kmFrom, lat: path[0][0], lng: path[0][1] }, end: { km: group.kmTo, lat: path.at(-1)[0], lng: path.at(-1)[1] },
+      path, lengthM: group.lengthM, changed: false,
+    } : NO_DRAFT);
+    setPicking(null);
+  }, []);
+  const closeClassForm = useCallback(() => { setClassForm(null); setDraft(NO_DRAFT); setPicking(null); }, []);
   const saveClass = useCallback(async (v) => {
     if (!draft.path) { message.warning(t("roadworks.needStretch")); return; }
     const given = Object.fromEntries(Object.entries(v).filter(([, x]) => x));
     if (!Object.keys(given).length) { message.warning(t("roadworks.cls.needParam")); return; }
+    const group = classForm?.group;
     setBusy(true);
     try {
-      await api.post("/api/roadworks/classes", { start: point(draft.start), end: point(draft.end), ...given });
+      // a card being changed is replaced whole (a value cleared is no longer classified there); its stretch is sent
+      // only when it was picked anew
+      if (group) await api.put("/api/roadworks/classes", { ids: group.items.map((c) => c.id), ...given, ...(draft.changed ? { start: point(draft.start), end: point(draft.end) } : {}) });
+      else await api.post("/api/roadworks/classes", { start: point(draft.start), end: point(draft.end), ...given });
       message.success(t("roadworks.cls.saved"));
       closeClassForm();
       // what was just classified is shown, whatever was switched off before
       setClassView((cv) => Object.fromEntries(Object.entries(cv).map(([k, x]) => [k, given[k] ? { on: true, off: x.off.filter((o) => o !== given[k]) } : x])));
       await loadClasses();
     } catch (e) { fail(e); } finally { setBusy(false); }
-  }, [draft, message, t, closeClassForm, setClassView, loadClasses, fail]);
+  }, [draft, classForm, message, t, closeClassForm, setClassView, loadClasses, fail]);
   /** deletes one classified stretch, or several (a whole group saved together) */
   const removeClass = useCallback(async (c) => {
     try {
@@ -113,7 +127,7 @@ export function useRoadworks() {
   }, [classes]);
 
   const openForm = useCallback((w) => {
-    setClassForm(false);
+    setClassForm(null);
     setForm(w ? { id: w.id, startsAt: w.startsAt, endsAt: w.endsAt, reason: w.reason, note: w.note } : {});
     setDraft(w ? { start: { km: w.kmFrom, lat: w.from[0], lng: w.from[1] }, end: { km: w.kmTo, lat: w.to[0], lng: w.to[1] }, path: w.path, lengthM: w.lengthM, changed: false } : NO_DRAFT);
     setPicking(null);
@@ -181,7 +195,7 @@ export function useRoadworks() {
   return {
     canWrite, current, done, archiveLoaded: archive != null, onMap, tab, setTab, selected, selectedWork, select,
     classes, classGroups, classView, setClassView, classFocus, focusClass, classForm, openClassForm, closeClassForm, saveClass, removeClass,
-    writing: !!form || classForm, // a protocol or a classification is being written: the stretch is picked on the map
+    writing: !!form || !!classForm, // a protocol or a classification is being written: the stretch is picked on the map
     form, draft, picking, busy, openForm, closeForm, startPicking, stopPicking: () => setPicking(null), pickAt, setEnd, save, finish, remove,
     activeCount: current.filter((w) => w.status === "active").length,
   };

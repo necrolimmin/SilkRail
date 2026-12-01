@@ -288,18 +288,66 @@ class ClassIn(BaseModel):
     fence: str | None = None
 
 
-@router.post("/classes")
-def add_classes(body: ClassIn, u: m.User = Depends(_writer), db: Session = Depends(get_db)):
-    """Classifies a stretch by the parameters given. What was classified earlier by the same parameter where the new
-    stretch runs is cut out of the earlier stretches: on every metre a parameter has one value."""
+def _given(body) -> dict:
+    """The parameters the form gives: at least one, each with a value it may take."""
     given = {p: getattr(body, p) for p in roadworks.CLASSES if getattr(body, p)}
     if not given:
         raise HTTPException(400, "no_param")
     if any(v not in roadworks.CLASSES[p] for p, v in given.items()):
         raise HTTPException(400, "bad_value")
+    return given
+
+
+@router.post("/classes")
+def add_classes(body: ClassIn, u: m.User = Depends(_writer), db: Session = Depends(get_db)):
+    """Classifies a stretch by the parameters given. What was classified earlier by the same parameter where the new
+    stretch runs is cut out of the earlier stretches: on every metre a parameter has one value."""
+    given = _given(body)
     s = _stretch(u, StretchIn(start=body.start, end=body.end))
-    path, a, b = s["path"], s["start"], s["end"]
-    ends = ((path[0], a["km"]), (path[-1], b["km"]))
+    out = _classify(db, u, given, s["path"], s["start"]["km"], s["end"]["km"], s["lengthM"], s["mtuId"])
+    db.commit()
+    return [_class_out(c, u) for c in out]
+
+
+class ClassEdit(BaseModel):
+    ids: list[int]  # the stretches saved together (one card of the list): they are replaced by what the form gives
+    start: PointIn | None = None  # the stretch picked anew; left out, the stretch stays as it is
+    end: PointIn | None = None
+    type: str | None = None  # a parameter left out is no longer classified on the stretch
+    electric: str | None = None
+    fence: str | None = None
+
+
+@router.put("/classes")
+def edit_classes(body: ClassEdit, u: m.User = Depends(_writer), db: Session = Depends(get_db)):
+    """Changes a classification saved together: its values, and its stretch if it is given anew. All in one go: the
+    old stretches are taken away and the new ones laid as a new classification is (cutting what overlaps)."""
+    given = _given(body)
+    allowed = scope.user_mtus(u)
+    olds = [db.get(m.TrackClass, i) for i in dict.fromkeys(body.ids)]
+    if not olds or any(c is None or (allowed is not None and c.mtu_id not in allowed) for c in olds):
+        raise HTTPException(404, "work")
+    if not all(u.role in ADMIN_ROLES or (u.role == TRACKMAN and c.created_by == u.id) for c in olds):
+        raise HTTPException(403, "forbidden")
+    if body.start and body.end:
+        s = _stretch(u, StretchIn(start=body.start, end=body.end))
+        stretch_ = (s["path"], s["start"]["km"], s["end"]["km"], s["lengthM"], s["mtuId"])
+    else:
+        o = olds[0]
+        stretch_ = (o.path, o.km_from, o.km_to, o.length_m, o.mtu_id)
+    for c in olds:
+        db.delete(c)
+    db.flush()
+    out = _classify(db, u, given, *stretch_)
+    db.commit()
+    return [_class_out(c, u) for c in out]
+
+
+def _classify(db: Session, u: m.User, given: dict, path: list, km_a: float, km_b: float, length_m: int,
+              mtu_id: int | None) -> list:
+    """Lays the stretch `path` (km_a .. km_b) with the values `given`; what was classified by the same parameter
+    where it runs is cut out of the earlier stretches. Not committed."""
+    ends = ((path[0], km_a), (path[-1], km_b))
 
     def end_km(p, cut_here: bool, own: float) -> float:
         # a piece left of an earlier stretch ends where the new one begins or ends: it takes that end's km
@@ -325,12 +373,12 @@ def add_classes(body: ClassIn, u: m.User = Depends(_writer), db: Session = Depen
                 c.path, c.length_m, c.mtu_id = pp, roadworks.length_m(pp), scope.point_mtu(mid[0], mid[1])
                 if n:
                     db.add(c)
-        c = m.TrackClass(param=param, value=value, km_from=a["km"], km_to=b["km"], path=path, length_m=s["lengthM"],
-                         mtu_id=s["mtuId"], created_by=u.id, author_name=u.full_name, batch=batch)
+        c = m.TrackClass(param=param, value=value, km_from=km_a, km_to=km_b, path=path, length_m=length_m,
+                         mtu_id=mtu_id, created_by=u.id, author_name=u.full_name, batch=batch)
         db.add(c)
         out.append(c)
-    db.commit()
-    return [_class_out(c, u) for c in out]
+    db.flush()  # the ids, for the answer
+    return out
 
 
 @router.delete("/classes/{cid}")

@@ -19,9 +19,11 @@ import SideBar from "../components/SideBar";
 import RoadworksLayer from "./roadworks/RoadworksLayer";
 import ClassesLayer from "./roadworks/ClassesLayer";
 import ClassesDial from "./roadworks/ClassesDial";
-import RoadworksPanel from "./roadworks/RoadworksPanel";
+import RoadworksPanel, { ClassesPanel } from "./roadworks/RoadworksPanel";
+import { CLASSES_EVENT } from "./roadworks/classesPanelEvent";
 import { useRoadworks } from "./roadworks/useRoadworks";
 import { useAuth } from "../store/auth";
+import { useLocation } from "react-router-dom";
 import { Input } from "antd";
 
 const UZ_BOUNDS = [[37.1, 55.9], [45.6, 73.2]];
@@ -118,10 +120,21 @@ export default function MapPage({ trackman = false }) {
   const [kmDel, setKmDel] = useState(null); // the mark that is being deleted
   const [showCustom, setShowCustom] = useState(store.get("rv_custom_markers", true));
   // the left bar's parts of the project; the open one takes the bar's place (null = the bar itself)
-  const [section, setSection] = useState(trackman ? "roadworks" : null);
+  // "classes": the classification of the tracks (the track worker's and the admins'), opened from the profile menu;
+  // from another page the menu brings them here with { classes: true }
+  const loc = useLocation();
   const rw = useRoadworks(); // Yo'l xo'jaligi: works on the track
+  const [section, setSection] = useState(() => (rw.canWrite && loc.state?.classes ? "classes" : trackman ? "roadworks" : null));
   const openSection = (k) => { setSection(k); setPanel(null); };
   const closeSection = () => { rw.closeForm(); rw.select(null); setSection(null); };
+  const closeClasses = () => { rw.closeClassForm(); setSection(trackman ? "roadworks" : null); };
+  const { canWrite, closeForm, select } = rw;
+  useEffect(() => {
+    if (!canWrite) return undefined;
+    const open = () => { closeForm(); select(null); setPanel(null); setSection("classes"); };
+    window.addEventListener(CLASSES_EVENT, open);
+    return () => window.removeEventListener(CLASSES_EVENT, open);
+  }, [canWrite, closeForm, select]);
   // sliding indicator under the open dock section (same idea as the header)
   const dockRef = useRef(null);
   const [dockOpen, setDockOpen] = useState(false); // hidden at the bottom until the arrow is pressed
@@ -319,7 +332,7 @@ export default function MapPage({ trackman = false }) {
   }, [layers.trains]);
 
   // km marks / pickets depend on zoom
-  const picking = section === "roadworks" && rw.writing; // a protocol's stretch is picked by the km posts: they are shown while it is written
+  const picking = (section === "roadworks" || section === "classes") && rw.writing; // a protocol's stretch is picked by the km posts: they are shown while it is written
   const showKm = layers.km || kmCfg.all || picking;
   useEffect(() => {
     if (!showKm || !view.bbox) { patch({ km: [] }); return; }
@@ -509,7 +522,7 @@ export default function MapPage({ trackman = false }) {
           </Polyline>
         ))}
         <ClassesLayer rw={rw} />
-        {section === "roadworks" && <RoadworksLayer rw={rw} />}
+        {(section === "roadworks" || section === "classes") && <RoadworksLayer rw={rw} works={section === "roadworks"} />}
         <ClusterLayer items={markerItems} showLabels={view.zoom >= 12} editable={canEdit && editMode} onEdit={(it) => setEditing({ ...it.edit, lat: it.lat, lng: it.lng })} onMove={moveObject} />
         {fuelItems.map((c) => <Marker key={`f${c.id}`} position={[c.lat, c.lng]} icon={ICONS.fuel}><Popup><b>{c.name}</b><br />{c.leader}<br />{c.phone}</Popup></Marker>)}
         {layers.warnings && data.warnings.map((w) => {
@@ -557,6 +570,7 @@ export default function MapPage({ trackman = false }) {
         ]} />
       )}
       {section === "roadworks" && <RoadworksPanel rw={rw} zoom={view.zoom} bbox={view.bbox} onClose={trackman ? undefined : closeSection} />}
+      {section === "classes" && rw.canWrite && <ClassesPanel rw={rw} zoom={view.zoom} bbox={view.bbox} onClose={closeClasses} />}
       <ClassesDial rw={rw} />
 
       {/* division by MTU: legend, also the way to pick an MTU */}

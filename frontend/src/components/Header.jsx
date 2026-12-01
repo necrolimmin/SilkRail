@@ -3,13 +3,14 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import dayjs from "dayjs";
-import { Map, LayoutDashboard, Cctv, UserRound, Mail, Lock, SunMoon, Languages, LogOut, Check, UsersRound, ChevronRight, ToggleRight, Construction } from "lucide-react";
+import { Map, LayoutDashboard, Cctv, UserRound, Mail, Lock, SunMoon, Languages, LogOut, Check, UsersRound, ChevronRight, ToggleRight, Construction, Spline } from "lucide-react";
 import { LogoMark } from "./Logo";
 import PaletteRoute from "./PaletteRoute";
 import SectionsModal from "./SectionsModal";
 import RailTrack from "./RailTrack";
 import { useAuth, canSee, homePath, isAdmin } from "../store/auth";
 import { get } from "../api";
+import { openClassesPanel, MAP_PATHS } from "../pages/roadworks/classesPanelEvent";
 
 const LANGS = [["uz", "O'zbekcha"], ["ru", "Русский"], ["en", "English"]];
 // Header remounts on every route; keep open state + indicator position for the session so the indicator can slide
@@ -49,6 +50,12 @@ export default function Header() {
   useEffect(() => { const id = setInterval(() => setNow(dayjs()), 15000); return () => clearInterval(id); }, []);
   useEffect(() => { get("/api/user/messages").then((m) => setUnread(m.filter((x) => !x.isRead).length)).catch(() => {}); }, []);
 
+  // the classification of the tracks: the track worker's and the admins' (a panel on the map; from another page, takes them there)
+  const canClassify = isAdmin(user) || user.role === "trackman";
+  const openClasses = () => {
+    if (MAP_PATHS.includes(loc.pathname)) openClassesPanel();
+    else nav(user.role === "trackman" ? "/roadworks" : "/", { state: { classes: true } });
+  };
   const items = [
     { key: "who", disabled: true, label: <div style={{ padding: "4px 0" }}><b>{user.fullName}</b><div className="rv-muted" style={{ fontSize: 12 }}>{user.role}</div></div> },
     { type: "divider" },
@@ -57,6 +64,7 @@ export default function Header() {
       { key: "users", icon: <UsersRound size={16} />, label: t("users.title"), onClick: () => nav("/users") },
       { key: "sections", icon: <ToggleRight size={16} />, label: t("sections.menu"), onClick: () => setSections(true) },
     ] : []),
+    ...(canClassify ? [{ key: "classes", icon: <Spline size={16} />, label: t("roadworks.cls.newTitle"), onClick: openClasses }] : []),
     { key: "inbox", icon: <Mail size={16} />, label: <Badge count={unread} size="small" offset={[10, 0]}>{t("profile.inbox")}</Badge>, onClick: () => nav("/profile?tab=inbox") },
     { key: "theme", icon: <SunMoon size={16} />, label: `${t("profile.theme")}: ${theme === "dark" ? t("profile.dark") : t("profile.light")}`, onClick: () => setTheme(theme === "dark" ? "light" : "dark") },
     {

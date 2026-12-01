@@ -18,7 +18,7 @@ const DRAFT = { color: "#b91c1c", weight: 6, opacity: 0.9, dashArray: "2 10", li
  * warning sign in its middle; a click shows the protocol. While a protocol is being written, a click on the map sets
  * an end of its stretch.
  */
-export default function RoadworksLayer({ rw, padLeft = 400 }) {
+export default function RoadworksLayer({ rw, padLeft = 400, works = true }) {
   const { t } = useTranslation();
   const map = useMap();
   useMapEvents({ click: (e) => { if (rw.picking) rw.pickAt(e.latlng); } });
@@ -50,7 +50,7 @@ export default function RoadworksLayer({ rw, padLeft = 400 }) {
   const editing = rw.writing; // while a protocol is written the others step back, and clicks belong to the picking
   return (
     <Pane name={PANE} className="rv-svg-pane" style={{ zIndex: 410 }}>
-      {rw.onMap.filter((w) => w.path.length > 1 && w.id !== rw.form?.id).map((w) => {
+      {works && rw.onMap.filter((w) => w.path.length > 1 && w.id !== rw.form?.id).map((w) => {
         const on = rw.selected?.id === w.id;
         const color = STATUS_COLORS[w.status];
         const facts = <Popup maxWidth={320} minWidth={240}><WorkFacts w={w} t={t} /></Popup>;

@@ -1067,11 +1067,20 @@ html.rv-moving .rv-rw-sign.active::after { animation: none; }
 
 /* the classification list: one card per stretch saved together, its values as chips */
 .rv-cls-where { margin-top: 2px; }
-.rv-cls-card-item { border: 1px solid var(--rv-border); border-radius: 14px; background: var(--rv-surface); padding: 4px 4px 10px; display: grid; gap: 6px; }
-.rv-cls-card-item .row { display: grid; gap: 1px; padding: 6px 8px; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.rv-cls-card-item { border: 1px solid var(--rv-border); border-radius: 14px; background: var(--rv-surface); padding: 4px; display: grid; gap: 6px; }
+.rv-cls-card-item.open { padding-bottom: 10px; border-color: color-mix(in srgb, var(--rv-primary, #2563eb) 45%, var(--rv-border)); }
+.rv-cls-card-item .row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .rv-cls-card-item .row:hover { background: var(--rv-surface-2); }
 .rv-cls-card-item .row b { font-size: 13.5px; }
-.rv-cls-card-item .row span { font-size: 12px; color: var(--rv-muted); }
+.rv-cls-card-item .row .txt > span { font-size: 12px; color: var(--rv-muted); }
+.rv-cls-card-item .row .txt { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.rv-cls-card-item .row .sws { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.rv-cls-card-item .row .sws .sw { width: 14px; height: 8px; border-radius: 2px; background: var(--c); }
+.rv-cls-card-item .row .sws .sw.electric { height: 4px; }
+.rv-cls-card-item .row .sws .sw.fence { width: 14px; height: 6px; background: radial-gradient(circle, var(--c) 2.5px, transparent 3px) 0 50% / 7px 6px repeat-x; }
+.rv-cls-card-item .row .chev { flex-shrink: 0; color: var(--rv-muted); transition: transform .2s; }
+.rv-cls-card-item.open .row .chev { transform: rotate(180deg); }
+.rv-cls-card-item .who { margin: 0; padding: 0 8px; font-size: 12px; color: var(--rv-muted); }
 .rv-cls-card-item .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 8px; }
 .rv-cls-card-item .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 8px; border: 1px solid var(--rv-border); border-radius: 999px; background: var(--rv-surface-2); font-size: 11.5px; }
 .rv-cls-card-item .chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
