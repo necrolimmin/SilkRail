@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from sqlalchemy import String, Integer, Float, Boolean, Date, DateTime, ForeignKey, Text, JSON
+from sqlalchemy import String, Integer, BigInteger, Float, Boolean, Date, DateTime, ForeignKey, Text, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .db import Base
 
@@ -437,7 +437,8 @@ class TrackClass(Base):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     author_name: Mapped[str] = mapped_column(String(128), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    batch: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the stretches saved together (one form)
+    # the stretches saved together (one form): the time of saving in ms, which does not fit a 32-bit integer
+    batch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class Scale(Base):

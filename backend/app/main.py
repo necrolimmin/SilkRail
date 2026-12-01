@@ -20,12 +20,16 @@ _NEW_COLUMNS = [
     ("stations", "road_name", "VARCHAR(128) DEFAULT 'O''zbekiston Temir Yo''llari (O''TY)'"),
     ("stations", "mtu_listed", "BOOLEAN DEFAULT FALSE"),
     ("argus_cameras", "title", "VARCHAR(200)"),
-    ("track_classes", "batch", "INTEGER"),
+    ("track_classes", "batch", "BIGINT"),
 ]
 with engine.begin() as conn:
     for table, col, ddl in _NEW_COLUMNS:
         if col not in {c["name"] for c in inspect(conn).get_columns(table)}:
             conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+    # track_classes.batch was first made a 32-bit integer; it holds a time in ms. PostgreSQL refuses such a
+    # number ("integer out of range"), so the column is widened there. SQLite keeps any integer as it is.
+    if conn.dialect.name == "postgresql":
+        conn.execute(text("ALTER TABLE track_classes ALTER COLUMN batch TYPE BIGINT"))
     from .main_cleanup import remove_demo_cameras, reset_demo_inactive
     remove_demo_cameras(conn)
     reset_demo_inactive(conn)
